@@ -51,20 +51,23 @@ const getAntibadwordSticker = async (groupSettings) => {
   return antibadwordStickerCache;
 };
 
-// Unwrap WhatsApp containers (ephemeral, view once, etc.)
+// Unwrap WhatsApp containers (ephemeral, view once, deviceSent, etc.)
 const getMessageContent = (msg) => {
   if (!msg || !msg.message) return null;
 
   let m = msg.message;
+  for (let depth = 0; depth < 8 && m && typeof m === 'object'; depth += 1) {
+    const inner = m.ephemeralMessage?.message
+      || m.viewOnceMessage?.message
+      || m.viewOnceMessageV2?.message
+      || m.viewOnceMessageV2Extension?.message
+      || m.documentWithCaptionMessage?.message
+      || m.deviceSentMessage?.message
+      || m.associatedChildMessage?.message;
+    if (!inner) break;
+    m = inner;
+  }
 
-  // Common wrappers in modern WhatsApp
-  if (m.ephemeralMessage) m = m.ephemeralMessage.message;
-  if (m.viewOnceMessage) m = m.viewOnceMessage.message;
-  if (m.viewOnceMessageV2) m = m.viewOnceMessageV2.message;
-  if (m.viewOnceMessageV2Extension) m = m.viewOnceMessageV2Extension.message;
-  if (m.documentWithCaptionMessage) m = m.documentWithCaptionMessage.message;
-
-  // You can add more wrappers if needed later
   return m;
 };
 

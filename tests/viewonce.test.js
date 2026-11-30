@@ -45,6 +45,26 @@ assert.deepEqual(
 );
 assert.deepEqual(
   viewOnce.getViewOnceMedia({
+    deviceSentMessage: {
+      destinationJid: '2348012345678@s.whatsapp.net',
+      message: {
+        viewOnceMessageV2: {
+          message: {
+            imageMessage: { mediaKey: Buffer.from('device-key'), directPath: '/media/device' }
+          }
+        }
+      }
+    }
+  }),
+  {
+    messageType: 'imageMessage',
+    message: {
+      imageMessage: { mediaKey: Buffer.from('device-key'), directPath: '/media/device' }
+    }
+  }
+);
+assert.deepEqual(
+  viewOnce.getViewOnceMedia({
     videoMessage: { viewOnce: true, mediaKey: Buffer.from('video-key') }
   }),
   {
@@ -55,8 +75,14 @@ assert.deepEqual(
   }
 );
 assert.equal(viewOnce.getViewOnceMedia({ imageMessage: { viewOnce: false } }), null);
+assert.equal(
+  viewOnce.getViewOnceMedia({
+    imageMessage: { mediaKey: Buffer.from('regular-image'), url: 'https://example.com/img.jpg' }
+  }),
+  null
+);
 
-// Test new detection logic: viewOnce flag as number (1)
+// Test viewOnce flag as number (1)
 assert.deepEqual(
   viewOnce.getViewOnceMedia({
     imageMessage: { viewOnce: 1, mediaKey: Buffer.from('media-key') }
@@ -84,7 +110,7 @@ assert.deepEqual(
   { messageType: 'stickerMessage', message: { stickerMessage: { viewOnce: true, mediaKey: Buffer.from('sticker-key') } } }
 );
 
-async function testDownloadUsesReuploadCallback() {
+async function testDownloadUsesReuploadCallbackAndLogger() {
   const targetMessage = { key: { id: 'quoted-id' }, message: { imageMessage: image.imageMessage } };
   const updateMediaMessage = async () => {};
   let downloadArguments;
@@ -100,6 +126,7 @@ async function testDownloadUsesReuploadCallback() {
   assert.equal(downloadArguments[0], targetMessage);
   assert.equal(downloadArguments[1], 'buffer');
   assert.equal(downloadArguments[3].reuploadRequest, updateMediaMessage);
+  assert.equal(typeof downloadArguments[3].logger?.info, 'function');
 }
 
 async function testQuotedTargetPrefersCachedOriginal() {
@@ -114,6 +141,7 @@ async function testQuotedTargetPrefersCachedOriginal() {
   };
 
   messageStore.messages.clear();
+  messageStore.viewOnceMessages.clear();
   messageStore.add(cachedMessage);
   assert.equal(
     await viewOnce.getQuotedTargetMessage('chat@g.us', contextInfo),
@@ -126,7 +154,20 @@ async function testQuotedTargetPrefersCachedOriginal() {
     { messageType: 'imageMessage', message: image }
   );
 
+  // Survives per-chat eviction in busy groups via dedicated viewOnceMessages cache
+  for (let i = 0; i < messageStore.maxPerChat + 10; i += 1) {
+    messageStore.add({
+      key: { remoteJid: 'chat@g.us', id: `noise-${i}` },
+      message: { conversation: `msg ${i}` }
+    });
+  }
+  assert.equal(
+    await viewOnce.getQuotedTargetMessage('chat@g.us', contextInfo),
+    cachedMessage
+  );
+
   messageStore.messages.clear();
+  messageStore.viewOnceMessages.clear();
   const fallback = await viewOnce.getQuotedTargetMessage('chat@g.us', contextInfo);
   assert.equal(fallback.key.id, 'quoted-id');
   assert.equal(fallback.key.participant, 'sender@s.whatsapp.net');
@@ -172,7 +213,7 @@ async function testCachedQuotedTargetWithoutEmbeddedQuote() {
 }
 
 Promise.all([
-  testDownloadUsesReuploadCallback(),
+  testDownloadUsesReuploadCallbackAndLogger(),
   testQuotedTargetPrefersCachedOriginal(),
   testCachedQuotedTargetWithoutEmbeddedQuote()
 ])

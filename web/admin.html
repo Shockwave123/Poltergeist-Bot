@@ -4,221 +4,253 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <meta name="theme-color" content="#05080f">
-  <title>Poltergeist MD | Admin Console</title>
+  <meta name="theme-color" content="#06080c">
+  <title>Poltergeist MD — Admin Console</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Outfit:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/assets/admin.css">
   <script src="/assets/admin.js" type="module" defer></script>
 </head>
 <body>
   <canvas id="webgl-canvas" aria-hidden="true"></canvas>
 
-  <div id="cursor-glow" class="cursor-glow" aria-hidden="true">
-    <div class="cursor-ring"></div>
-    <div class="cursor-dot"></div>
-  </div>
-
-  <div id="noise-overlay" class="noise-overlay" aria-hidden="true"></div>
-
   <main id="login-screen" class="login-shell" role="main">
-    <section class="login-card" data-reveal>
+    <section class="login-card" aria-labelledby="login-heading">
       <div class="login-visual" aria-hidden="true">
-        <div class="visual-bg"></div>
-        <div class="visual-orb orb-1"></div>
-        <div class="visual-orb orb-2"></div>
-        <div class="visual-orb orb-3"></div>
-        <div class="visual-grid"></div>
-        <div class="art-caption">
-          <span class="eyebrow">POLTERGEIST <span class="slash">//</span> MD</span>
-          <h2 class="art-title">YOUR BOT.<br>YOUR CONTROL.</h2>
-          <span class="art-subtitle">SECURE WHATSAPP LINKING CONSOLE</span>
+        <img class="visual-photo" src="/assets/bot_image.jpg" alt="">
+        <div class="visual-scrim"></div>
+        <div class="visual-meta">
+          <span class="eyebrow">POLTERGEIST MD // NODE</span>
+          <p class="visual-headline">WhatsApp Gateway<br><span>&amp; Device Control</span></p>
+          <p class="visual-caption">QR handshake, phone pairing, and live session health.</p>
         </div>
       </div>
-      <div class="login-form-wrap" data-reveal delay="100">
-        <div class="brand-lockup" data-magnetic>
+
+      <div class="login-form-wrap">
+        <div class="brand-lockup">
           <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
-          <span>POLTERGEIST <b>MD</b></span>
-          <span class="version-tag">ADMIN v4.5</span>
+          <span class="brand-name">POLTERGEIST <b>MD</b></span>
+          <span class="version-tag">ADMIN</span>
         </div>
-        <p class="eyebrow accent">RESTRICTED ACCESS</p>
-        <h1>Welcome back<span class="accent">.</span></h1>
-        <p class="intro">Authenticate to manage your bot connection and pairing session.</p>
+
+        <div class="login-copy">
+          <p class="eyebrow accent">OPERATOR SIGN IN</p>
+          <h1 id="login-heading">Authenticate</h1>
+          <p class="intro">Enter the setup password to open the connection console and link your WhatsApp account.</p>
+        </div>
 
         <form id="login-form" autocomplete="on" novalidate>
-          <label for="admin-password">Admin password</label>
-          <div class="password-field" data-input-wrapper>
-            <input id="admin-password" name="password" type="password" autocomplete="current-password"
-              placeholder="Enter your setup password" required aria-describedby="password-hint">
-            <button id="toggle-password" class="icon-button" type="button" aria-label="Show password" aria-pressed="false">
-              <span class="btn-text">SHOW</span>
-              <span class="btn-icon" aria-hidden="true"></span>
-            </button>
+          <div class="field-group">
+            <label for="admin-password">Setup password</label>
+            <div class="input-shell password-field">
+              <input
+                id="admin-password"
+                name="password"
+                type="password"
+                autocomplete="current-password"
+                placeholder="Enter your 16+ character password"
+                required
+                aria-describedby="password-hint"
+              >
+              <button
+                id="toggle-password"
+                class="icon-button"
+                type="button"
+                aria-label="Show password"
+                aria-pressed="false"
+              >
+                <span class="btn-text">SHOW</span>
+              </button>
+            </div>
+            <p id="password-hint" class="form-hint">Minimum 16 characters, configured via <code>SETUP_PASSWORD</code>.</p>
           </div>
-          <p id="password-hint" class="form-hint">Minimum 16 characters</p>
-          <button id="login-button" class="button button-primary full-width" type="submit" data-magnetic>
-            <span class="btn-label">Unlock control center</span>
-            <span class="btn-arrow" aria-hidden="true">↗</span>
+
+          <button id="login-button" class="button button-primary full-width" type="submit">
+            <span class="btn-label">Continue to console</span>
+            <span class="btn-arrow" aria-hidden="true">→</span>
             <span class="btn-loader" aria-hidden="true"></span>
           </button>
+
           <p id="login-error" class="form-message" role="alert" aria-live="assertive"></p>
         </form>
 
-        <div class="secure-note" data-reveal delay="200">
-          <span class="lock-icon" aria-hidden="true">◆</span>
-          <span>Protected admin session <b>·</b> Expires after 12 hours</span>
+        <div class="secure-note">
+          <span class="status-tick" aria-hidden="true"></span>
+          <span>HttpOnly session cookie · Valid for 12 hours</span>
         </div>
       </div>
     </section>
-    <footer class="page-footer">POLTERGEIST MD <span>•</span> PRIVATE CONTROL PLANE</footer>
+
+    <footer class="page-footer">POLTERGEIST MD · PRIVATE ADMIN CONSOLE</footer>
   </main>
 
   <div id="dashboard" class="dashboard hidden" role="region" aria-label="Dashboard">
     <header class="topbar">
-      <a class="brand-lockup" href="/" aria-label="Poltergeist MD admin home" data-magnetic>
+      <a class="brand-lockup" href="/" aria-label="Poltergeist MD admin home">
         <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
-        <span>POLTERGEIST <b>MD</b></span>
+        <span class="brand-name">POLTERGEIST <b>MD</b></span>
       </a>
       <div class="topbar-actions">
         <span id="connection-pill" class="connection-pill" role="status" aria-live="polite">
           <i aria-hidden="true"></i><span>CHECKING</span>
         </span>
-        <button id="logout-button" class="button button-quiet" type="button" data-magnetic>
-          Sign out <span aria-hidden="true">↗</span>
+        <button id="logout-button" class="button button-quiet" type="button">
+          <span>Sign out</span>
         </button>
       </div>
     </header>
 
     <main class="dashboard-main">
-      <section class="welcome-row" data-reveal>
+      <section class="welcome-row">
         <div>
-          <p class="eyebrow accent">CONTROL CENTER <span class="slash">//</span> WHATSAPP LINK</p>
-          <h1>Connection <span class="accent">console</span></h1>
-          <p class="intro">Link your WhatsApp device and monitor the bot in real time.</p>
+          <p class="eyebrow accent">CONNECTION CONSOLE</p>
+          <h1>Device linking &amp; telemetry</h1>
+          <p class="intro">Link a WhatsApp account via QR scan or one-time pairing code, and monitor process health.</p>
         </div>
-        <div class="connection-state" data-magnetic>
+        <div class="connection-state">
           <span id="state-orb" class="state-orb"></span>
-          <div><span class="eyebrow">LIVE STATUS</span><strong id="state-label">Starting…</strong></div>
+          <div>
+            <span class="eyebrow">SOCKET</span>
+            <strong id="state-label">Starting…</strong>
+          </div>
         </div>
       </section>
 
-      <section id="connection-banner" class="connection-banner state-wait" role="status" aria-live="polite" data-reveal delay="100">
-        <span class="banner-icon" aria-hidden="true">◈</span>
-        <div><strong id="banner-title">CONNECTING TO WHATSAPP</strong><span id="banner-detail">Waiting for connection details…</span></div>
+      <section id="connection-banner" class="connection-banner state-wait" role="status" aria-live="polite">
+        <span class="banner-mark" aria-hidden="true"></span>
+        <div class="banner-copy">
+          <strong id="banner-title">CONNECTING TO WHATSAPP</strong>
+          <span id="banner-detail">Waiting for connection details…</span>
+        </div>
         <span id="last-updated" class="last-updated">Updating…</span>
       </section>
 
-      <section class="connection-grid" data-reveal delay="150">
-        <article class="panel qr-panel" data-tilt>
+      <section class="connection-grid">
+        <article class="panel qr-panel">
           <div class="panel-heading">
-            <div><p class="eyebrow">METHOD 01</p><h2>Scan QR code</h2></div>
-            <span class="step-number">01</span>
+            <div>
+              <p class="eyebrow">01 // QR HANDSHAKE</p>
+              <h2>Scan QR code</h2>
+            </div>
+            <span id="qr-countdown" class="timer-chip" aria-label="QR refresh countdown">--:--</span>
           </div>
-          <p class="panel-copy">On your phone, open <b>WhatsApp → Linked devices → Link a device</b>, then scan the current code.</p>
-          <div id="qr-frame" class="qr-frame" data-glass>
-            <div id="qr-placeholder" class="qr-placeholder"><span class="loader-ring"></span><span>Waiting for a fresh QR code</span></div>
+          <p class="panel-copy">Open <b>WhatsApp → Linked devices → Link a device</b> on your phone and scan the active code below.</p>
+          <div id="qr-frame" class="qr-frame">
+            <div id="qr-placeholder" class="qr-placeholder">
+              <span class="loader-ring" aria-hidden="true"></span>
+              <span>Waiting for a fresh QR code</span>
+            </div>
             <img id="qr-image" class="qr-image hidden" alt="Current WhatsApp linking QR code — scan with your phone">
-            <div class="qr-corner corner-tl"></div><div class="qr-corner corner-tr"></div>
-            <div class="qr-corner corner-bl"></div><div class="qr-corner corner-br"></div>
-            <div class="qr-scan-line"></div>
+            <div class="qr-scan-line" aria-hidden="true"></div>
           </div>
           <div class="qr-footer">
             <span id="qr-caption" class="muted">QR codes refresh automatically.</span>
-            <span id="qr-countdown" class="timer-chip" aria-label="QR refresh countdown">--:--</span>
           </div>
         </article>
 
-        <article class="panel pairing-panel" data-tilt>
+        <article class="panel pairing-panel">
           <div class="panel-heading">
-            <div><p class="eyebrow">METHOD 02</p><h2>Pair with phone</h2></div>
-            <span class="step-number">02</span>
+            <div>
+              <p class="eyebrow">02 // PHONE PAIRING</p>
+              <h2>Pair with number</h2>
+            </div>
+            <span class="step-tag">8-DIGIT CODE</span>
           </div>
-          <p class="panel-copy">Request a one-time code, then enter it in WhatsApp under <b>Linked devices → Link with phone number</b>.</p>
+          <p class="panel-copy">Request a one-time pairing code, then enter it under <b>Linked devices → Link with phone number</b>.</p>
+
           <form id="pair-form" class="pair-form" novalidate>
             <label for="phone-number">WhatsApp number with country code</label>
-            <div class="phone-field" data-input-wrapper>
-              <span aria-hidden="true">+</span>
-              <input id="phone-number" name="phoneNumber" type="tel" inputmode="numeric" autocomplete="tel"
-                placeholder="2348012345678" pattern="[0-9]{8,15}" required aria-describedby="phone-hint">
+            <div class="input-shell phone-field">
+              <span class="dial-prefix" aria-hidden="true">+</span>
+              <input
+                id="phone-number"
+                name="phoneNumber"
+                type="tel"
+                inputmode="numeric"
+                autocomplete="tel"
+                placeholder="2348012345678"
+                pattern="[0-9]{8,15}"
+                required
+                aria-describedby="phone-hint"
+              >
             </div>
-            <p id="phone-hint" class="form-hint">Enter digits only, e.g. 2348012345678</p>
-            <button id="pair-button" class="button button-primary full-width" type="submit" data-magnetic>
+            <p id="phone-hint" class="form-hint">Digits only, 8–15 characters (e.g. 2348012345678).</p>
+            <button id="pair-button" class="button button-primary full-width" type="submit">
               <span class="btn-label">Generate pairing code</span>
               <span class="btn-arrow" aria-hidden="true">→</span>
               <span class="btn-loader" aria-hidden="true"></span>
             </button>
             <p id="pair-message" class="form-message" role="alert" aria-live="assertive"></p>
           </form>
-          <div id="pair-code-card" class="pair-code-card hidden" data-glass data-reveal>
+
+          <div id="pair-code-card" class="pair-code-card hidden">
             <span class="eyebrow">ENTER THIS CODE ON YOUR PHONE</span>
             <strong id="pair-code" class="pair-code"></strong>
             <span id="pair-code-countdown" class="muted">Expires in --</span>
             <div class="pair-code-progress" aria-hidden="true"><span></span></div>
           </div>
-          <div class="pairing-note"><span aria-hidden="true">!</span><span>WhatsApp sends a device-link notification to the number you enter.</span></div>
+
+          <p class="pairing-note">WhatsApp sends a device-link confirmation prompt directly to the entered number.</p>
         </article>
       </section>
 
-      <section class="bottom-grid" data-reveal delay="200">
-        <article class="panel telemetry-panel" data-tilt>
-          <div class="panel-heading compact-heading">
-            <div><p class="eyebrow">RUNTIME TELEMETRY</p><h2>Bot health</h2></div>
+      <section class="bottom-grid">
+        <article class="panel telemetry-panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">03 // RUNTIME TELEMETRY</p>
+              <h2>Process &amp; socket</h2>
+            </div>
             <span id="session-tag" class="session-tag">SESSION —</span>
           </div>
+
           <div class="metrics-grid">
-            <div class="metric" data-glass data-magnetic>
-              <span class="metric-icon cyan" aria-hidden="true">◷</span>
-              <div><span class="metric-label">PROCESS UPTIME</span><strong id="uptime-value">—</strong></div>
+            <div class="metric">
+              <span class="metric-label">UPTIME</span>
+              <strong id="uptime-value">—</strong>
             </div>
-            <div class="metric" data-glass data-magnetic>
-              <span class="metric-icon violet" aria-hidden="true">↻</span>
-              <div><span class="metric-label">RECONNECTS</span><strong id="reconnect-value">—</strong></div>
+            <div class="metric">
+              <span class="metric-label">RECONNECTS</span>
+              <strong id="reconnect-value">—</strong>
             </div>
-            <div class="metric memory-metric" data-glass data-magnetic>
-              <span class="metric-icon cyan" aria-hidden="true">▤</span>
-              <div class="memory-content"><span class="metric-label">MEMORY USAGE</span><strong id="memory-value">—</strong><div class="memory-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Memory usage percentage"><span id="memory-fill"></span></div></div>
+            <div class="metric memory-metric">
+              <span class="metric-label">MEMORY</span>
+              <strong id="memory-value">—</strong>
+              <div class="memory-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Memory usage percentage">
+                <span id="memory-fill"></span>
+              </div>
             </div>
-            <div class="metric" data-glass data-magnetic>
-              <span class="metric-icon violet" aria-hidden="true">⌁</span>
-              <div><span class="metric-label">AUTH METHOD</span><strong id="auth-value">—</strong></div>
+            <div class="metric">
+              <span class="metric-label">AUTH METHOD</span>
+              <strong id="auth-value">—</strong>
             </div>
           </div>
+
           <div class="runtime-detail"><span>STATUS</span><span id="status-value">Waiting for bot status…</span></div>
           <div class="runtime-detail"><span>LAST DISCONNECT</span><span id="disconnect-value">—</span></div>
         </article>
 
-        <aside class="panel account-panel" data-tilt>
-          <p class="eyebrow">LINKED DEVICE</p>
-          <div class="account-art" data-glass>
-            <div class="account-glow"></div>
-            <img src="/assets/bot_image.jpg" alt="" loading="lazy">
+        <aside class="panel account-panel">
+          <p class="eyebrow">04 // LINKED ACCOUNT</p>
+          <div class="account-art">
+            <img src="/assets/bot_image.jpg" alt="Poltergeist MD profile" loading="lazy">
           </div>
-          <span class="metric-label">WHATSAPP ACCOUNT</span>
+          <span class="metric-label">WHATSAPP NUMBER</span>
           <strong id="bot-number" class="account-number">Not linked</strong>
           <p id="session-detail" class="muted">Your session status will appear here.</p>
-          <button id="refresh-button" class="button button-outline full-width" type="button" data-magnetic>
-            <span>Request a fresh QR</span><span aria-hidden="true">↻</span>
+          <button id="refresh-button" class="button button-outline full-width" type="button">
+            <span class="btn-label">Request a fresh QR</span>
+            <span class="btn-loader" aria-hidden="true"></span>
           </button>
         </aside>
       </section>
 
       <footer class="dashboard-footer">
-        <span><i class="footer-dot" aria-hidden="true"></i> PRIVATE ADMIN SESSION</span>
+        <span>PRIVATE ADMIN SESSION</span>
         <span>NEVER SHARE YOUR QR OR PAIRING CODE</span>
       </footer>
     </main>
   </div>
-
-  <script type="importmap">
-  {
-    "imports": {
-      "three": "https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.module.js",
-      "gsap": "https://cdn.jsdelivr.net/npm/gsap@3.12.5/index.js",
-      "gsap/ScrollTrigger": "https://cdn.jsdelivr.net/npm/gsap@3.12.5/ScrollTrigger.js",
-      "lenis": "https://cdn.jsdelivr.net/npm/lenis@1.1.14/dist/lenis.mjs"
-    }
-  }
-  </script>
 </body>
 </html>

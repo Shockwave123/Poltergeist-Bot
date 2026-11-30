@@ -203,7 +203,7 @@ const startSetupServer = () => {
   const sessionCookieName = 'poltergeist_admin_session';
   const securityHeaders = {
     'cache-control': 'no-store',
-    'content-security-policy': "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'",
+    'content-security-policy': "default-src 'self'; img-src 'self' data:; style-src 'self' https://fonts.googleapis.com; script-src 'self'; connect-src 'self'; font-src 'self' https://fonts.gstatic.com; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'",
     'referrer-policy': 'no-referrer',
     'x-content-type-options': 'nosniff',
     'x-frame-options': 'DENY'
@@ -320,14 +320,21 @@ const startSetupServer = () => {
     }
 
     const assets = {
-      '/assets/admin.css': ['admin.css', 'text/css; charset=utf-8'],
-      '/assets/admin.js': ['admin.js', 'text/javascript; charset=utf-8'],
-      '/assets/bot_image.jpg': [path.join('..', 'utils', 'bot_image.jpg'), 'image/jpeg']
+      '/assets/admin.css': [path.join(__dirname, 'web', 'admin.css'), 'text/css; charset=utf-8'],
+      '/assets/admin.js': [path.join(__dirname, 'web', 'admin.js'), 'text/javascript; charset=utf-8'],
+      '/assets/bot_image.jpg': [path.join(__dirname, 'utils', 'bot_image.jpg'), 'image/jpeg'],
+      '/assets/vendor/three/three.module.js': [path.join(__dirname, 'node_modules', 'three', 'build', 'three.module.js'), 'text/javascript; charset=utf-8'],
+      '/assets/vendor/three/three.core.js': [path.join(__dirname, 'node_modules', 'three', 'build', 'three.core.js'), 'text/javascript; charset=utf-8'],
+      '/assets/vendor/gsap/index.js': [path.join(__dirname, 'node_modules', 'gsap', 'index.js'), 'text/javascript; charset=utf-8'],
+      '/assets/vendor/gsap/gsap-core.js': [path.join(__dirname, 'node_modules', 'gsap', 'gsap-core.js'), 'text/javascript; charset=utf-8'],
+      '/assets/vendor/gsap/CSSPlugin.js': [path.join(__dirname, 'node_modules', 'gsap', 'CSSPlugin.js'), 'text/javascript; charset=utf-8'],
+      '/assets/vendor/gsap/ScrollTrigger.js': [path.join(__dirname, 'node_modules', 'gsap', 'ScrollTrigger.js'), 'text/javascript; charset=utf-8'],
+      '/assets/vendor/gsap/Observer.js': [path.join(__dirname, 'node_modules', 'gsap', 'Observer.js'), 'text/javascript; charset=utf-8'],
+      '/assets/vendor/lenis/lenis.mjs': [path.join(__dirname, 'node_modules', 'lenis', 'dist', 'lenis.mjs'), 'text/javascript; charset=utf-8']
     };
     if ((method === 'GET' || method === 'HEAD') && assets[url]) {
       try {
-        const [fileName, contentType] = assets[url];
-        const filePath = path.join(__dirname, 'web', fileName);
+        const [filePath, contentType] = assets[url];
         const asset = fs.readFileSync(filePath);
         response.writeHead(200, {
           ...securityHeaders,
@@ -1036,9 +1043,8 @@ async function startBot(reason = 'startup') {
       reconnectTimer = null;
     }
 
-    // Always start from a clean slate: close the old socket and free message memory
+    // Always start from a clean socket while keeping recent cached messages for view-once recovery
     await shutdownSocket(reason);
-    store.messages.clear();
     processedMessages.clear();
 
     prepareAuthFiles();
@@ -1287,6 +1293,8 @@ async function startBot(reason = 'startup') {
         // WhatsApp unlinked this device (or the session was revoked elsewhere)
         if (statusCode === DisconnectReason.loggedOut || statusCode === 401) {
           console.warn('⚠️ WhatsApp unlinked this device. Clearing the stored session so a new pairing can be made.');
+          store.messages.clear();
+          store.viewOnceMessages?.clear();
           sessionManager.clearLocalCreds();
           sessionManager.setState({ sessionId: '', authMethod: 'none', phoneNumber: '', lastWelcomedSessionId: '', welcomeSentForPhoneNumber: '', pairingRequestedAt: 0 });
           config.sessionID = '';

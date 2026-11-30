@@ -2,102 +2,123 @@
  * ViewOnce Command - Reveal view-once messages
  */
 
-const { downloadMediaMessage } = require('@whiskeysockets/baileys');
+const { downloadMediaMessage, downloadContentFromMessage } = require('@whiskeysockets/baileys');
 const config = require('../../config');
-const { normalizeJidWithLid } = require('../../utils/jidHelper');
+const { normalizeJidWithLid, buildComparableIds } = require('../../utils/jidHelper');
 const messageStore = require('../../utils/messageStore');
 
 const MEDIA_TYPES = ['imageMessage', 'videoMessage', 'audioMessage', 'documentMessage', 'stickerMessage'];
+const SILENT_LOGGER = {
+  info() {},
+  debug() {},
+  warn() {},
+  error() {},
+  trace() {},
+  child() { return SILENT_LOGGER; }
+};
 
-function unwrapMessage(message) {
+function inspectMessage(message) {
   let content = message || {};
-  for (let depth = 0; depth < 8; depth += 1) {
+  let fromViewOnceContainer = false;
+
+  for (let depth = 0; depth < 8 && content && typeof content === 'object'; depth += 1) {
+    if (content.viewOnceMessage || content.viewOnceMessageV2 || content.viewOnceMessageV2Extension) {
+      fromViewOnceContainer = true;
+    }
+
     const inner = content.ephemeralMessage?.message
       || content.viewOnceMessage?.message
       || content.viewOnceMessageV2?.message
       || content.viewOnceMessageV2Extension?.message
       || content.documentWithCaptionMessage?.message
-      || content.message?.message; // handle nested message wrappers
+      || content.deviceSentMessage?.message
+      || content.associatedChildMessage?.message
+      || content.message?.message;
     if (!inner) break;
     content = inner;
   }
-  return content;
+
+  return { content, fromViewOnceContainer };
+}
+
+function unwrapMessage(message) {
+  return inspectMessage(message).content;
 }
 
 function getViewOnceMedia(quotedMessage) {
-  const quoted = unwrapMessage(quotedMessage);
-
-  // Check all possible view-once containers in order of specificity
-  const viewOnceContent = quoted.viewOnceMessageV2Extension?.message
-    || quoted.viewOnceMessageV2?.message
-    || quoted.viewOnceMessage?.message
-    || quoted.ephemeralMessage?.message;
-
-  // First: check if any media type directly has viewOnce: true
-  let detectedType = null;
-  let mediaMessage = quoted;
+  const { content: quoted, fromViewOnceContainer } = inspectMessage(quotedMessage);
 
   for (const type of MEDIA_TYPES) {
-    if (quoted[type] && (quoted[type].viewOnce === true || quoted[type].viewOnce === 1)) {
-      mediaMessage = quoted;
-      detectedType = type;
-      break;
+    const media = quoted[type];
+    if (!media || typeof media !== 'object') continue;
+
+    const explicitViewOnce = media.viewOnce === true || media.viewOnce === 1;
+    const explicitlyDisabled = media.viewOnce === false || media.viewOnce === 0;
+
+    if (explicitViewOnce || (fromViewOnceContainer && !explicitlyDisabled)) {
+      return { messageType: type, message: { [type]: media } };
     }
   }
 
-  // Second: check inside view-once containers
-  if (!detectedType && viewOnceContent) {
-    const unwrapped = unwrapMessage(viewOnceContent);
-    for (const type of MEDIA_TYPES) {
-      if (unwrapped[type] && (unwrapped[type].viewOnce === true || unwrapped[type].viewOnce === 1)) {
-        mediaMessage = unwrapped;
-        detectedType = type;
-        break;
-      }
-    }
-    // Third: even without explicit viewOnce flag, if it's inside a viewOnce container, it's view-once
-    if (!detectedType) {
-      for (const type of MEDIA_TYPES) {
-        if (unwrapped[type]) {
-          mediaMessage = unwrapped;
-          detectedType = type;
-          break;
-        }
-      }
+  return null;
+}
+
+function extractContextInfo(message) {
+  const currentMessage = unwrapMessage(message);
+  if (!currentMessage || typeof currentMessage !== 'object') return null;
+
+  const preferredFields = [
+    'extendedTextMessage',
+    'imageMessage',
+    'videoMessage',
+    'audioMessage',
+    'documentMessage',
+    'stickerMessage',
+    'buttonsResponseMessage',
+    'listResponseMessage',
+    'templateButtonReplyMessage'
+  ];
+
+  for (const field of preferredFields) {
+    if (currentMessage[field]?.contextInfo?.stanzaId) {
+      return currentMessage[field].contextInfo;
     }
   }
 
-  // Fourth: check if the quoted message itself is a view-once media type (no container)
-  if (!detectedType) {
-    for (const type of MEDIA_TYPES) {
-      if (quoted[type] && (quoted[type].mediaKey || quoted[type].directPath || quoted[type].url || quoted[type].fileEncSha256)) {
-        // Has media data - could be view-once
-        mediaMessage = quoted;
-        detectedType = type;
-        break;
-      }
+  for (const value of Object.values(currentMessage)) {
+    if (value && typeof value === 'object' && value.contextInfo?.stanzaId) {
+      return value.contextInfo;
     }
   }
 
-  return detectedType
-    ? { messageType: detectedType, message: { [detectedType]: mediaMessage[detectedType] } }
-    : null;
+  return null;
+}
+
+function isBotParticipant(participant, sock) {
+  if (!participant || !sock?.user) return false;
+  const botRefs = [sock.user.id, sock.user.lid].filter(Boolean);
+  const participantVariants = buildComparableIds(participant);
+  return botRefs.some((ref) =>
+    buildComparableIds(ref).some((botVariant) => participantVariants.includes(botVariant))
+  );
 }
 
 async function getQuotedTargetMessage(chatId, contextInfo) {
   if (!contextInfo?.stanzaId) return null;
 
-  // First try to load from message store (cached)
   const cachedMessage = await messageStore.loadMessage(chatId, contextInfo.stanzaId);
   if (cachedMessage) return cachedMessage;
 
+  if (contextInfo.remoteJid && contextInfo.remoteJid !== chatId) {
+    const crossChatCached = await messageStore.loadMessage(contextInfo.remoteJid, contextInfo.stanzaId);
+    if (crossChatCached) return crossChatCached;
+  }
+
   if (!contextInfo.quotedMessage) return null;
 
-  // If not cached, return the quoted message from contextInfo
-  // This is the message that was quoted/replied to
   return {
     key: {
-      remoteJid: chatId,
+      remoteJid: contextInfo.remoteJid || chatId,
       id: contextInfo.stanzaId,
       participant: contextInfo.participant
     },
@@ -105,13 +126,68 @@ async function getQuotedTargetMessage(chatId, contextInfo) {
   };
 }
 
+async function streamToBuffer(stream) {
+  const chunks = [];
+  for await (const chunk of stream) {
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
 async function downloadViewOnceMedia(sock, targetMessage, downloader = downloadMediaMessage) {
-  return downloader(
-    targetMessage,
-    'buffer',
-    {},
-    { logger: undefined, reuploadRequest: sock.updateMediaMessage }
-  );
+  const logger = sock?.logger && typeof sock.logger.info === 'function' ? sock.logger : SILENT_LOGGER;
+
+  if (downloader !== downloadMediaMessage) {
+    return downloader(
+      targetMessage,
+      'buffer',
+      {},
+      { logger, reuploadRequest: sock?.updateMediaMessage }
+    );
+  }
+
+  const mediaInfo = getViewOnceMedia(targetMessage?.message);
+  const unwrapped = unwrapMessage(targetMessage?.message);
+  const detectedType = mediaInfo?.messageType
+    || MEDIA_TYPES.find((type) => unwrapped?.[type]);
+  const media = detectedType ? (mediaInfo?.message?.[detectedType] || unwrapped?.[detectedType]) : null;
+  const normalizedTarget = detectedType && media
+    ? { key: targetMessage?.key, message: { [detectedType]: media } }
+    : targetMessage;
+
+  // Baileys' downloadMediaMessage rejects messages that have directPath+mediaKey
+  // without a full `url` field; downloadContentFromMessage supports directPath directly.
+  if (media && !media.url && media.directPath && media.mediaKey) {
+    const mediaType = detectedType.replace('Message', '');
+    try {
+      const stream = await downloadContentFromMessage(media, mediaType);
+      return await streamToBuffer(stream);
+    } catch (directErr) {
+      const status = directErr?.status || directErr?.output?.statusCode;
+      if ((status === 404 || status === 410) && typeof sock?.updateMediaMessage === 'function') {
+        await sock.updateMediaMessage(normalizedTarget);
+        const retryStream = await downloadContentFromMessage(media, mediaType);
+        return await streamToBuffer(retryStream);
+      }
+      throw directErr;
+    }
+  }
+
+  try {
+    return await downloader(
+      normalizedTarget,
+      'buffer',
+      {},
+      { logger, reuploadRequest: sock?.updateMediaMessage }
+    );
+  } catch (error) {
+    if (media?.directPath && media?.mediaKey) {
+      const mediaType = detectedType.replace('Message', '');
+      const stream = await downloadContentFromMessage(media, mediaType);
+      return await streamToBuffer(stream);
+    }
+    throw error;
+  }
 }
 
 module.exports = {
@@ -123,18 +199,11 @@ module.exports = {
   getViewOnceMedia,
   getQuotedTargetMessage,
   downloadViewOnceMedia,
-  
-  async execute(sock, msg, args) {
+
+  async execute(sock, msg) {
     try {
       const chatId = msg.key.remoteJid;
-
-      // Try to get contextInfo from different message types (reply can be from text, image, video, etc.)
-      const currentMessage = unwrapMessage(msg.message);
-      const ctx = currentMessage.extendedTextMessage?.contextInfo
-        || currentMessage.imageMessage?.contextInfo
-        || currentMessage.videoMessage?.contextInfo
-        || currentMessage.buttonsResponseMessage?.contextInfo
-        || currentMessage.listResponseMessage?.contextInfo;
+      const ctx = extractContextInfo(msg.message);
 
       if (!ctx?.stanzaId) {
         return await sock.sendMessage(
@@ -152,6 +221,7 @@ module.exports = {
           { quoted: msg }
         );
       }
+
       const mediaInfo = getViewOnceMedia(targetMessage.message);
       if (!mediaInfo) {
         return await sock.sendMessage(
@@ -163,25 +233,40 @@ module.exports = {
 
       const { messageType: mtype, message: actualMsg } = mediaInfo;
       const mediaMessage = actualMsg[mtype];
+      const downloadTarget = {
+        key: {
+          remoteJid: targetMessage.key?.remoteJid || ctx.remoteJid || chatId,
+          id: targetMessage.key?.id || ctx.stanzaId,
+          participant: targetMessage.key?.participant || ctx.participant,
+          fromMe: typeof targetMessage.key?.fromMe === 'boolean'
+            ? targetMessage.key.fromMe
+            : isBotParticipant(ctx.participant, sock)
+        },
+        message: actualMsg
+      };
 
       if (!mediaMessage.url && !mediaMessage.directPath) {
         if (!mediaMessage.mediaKey) {
-          throw new Error('WhatsApp did not include a media download URL or media key for the quoted message. Ask the sender to resend it.');
+          throw new Error('WhatsApp stripped the media key from that quoted view-once message and it was not in the bot cache. Ask the sender to resend it.');
         }
         if (typeof sock.updateMediaMessage !== 'function') {
           throw new Error('WhatsApp did not include a media download URL or media key for the quoted message. Ask the sender to resend it.');
         }
-        await sock.updateMediaMessage(targetMessage);
+        await sock.updateMediaMessage(downloadTarget);
       }
 
-      const buffer = await downloadViewOnceMedia(sock, targetMessage);
+      const buffer = await downloadViewOnceMedia(sock, downloadTarget);
+      if (!buffer || !buffer.length) {
+        throw new Error('Downloaded view-once media was empty.');
+      }
 
       const caption = mediaMessage.caption || '';
-      const ownerNumber = Array.isArray(config.ownerNumber)
+      const configuredOwner = Array.isArray(config.ownerNumber)
         ? config.ownerNumber[0]
         : config.ownerNumber;
-      const ownerJid = ownerNumber
-        ? normalizeJidWithLid(ownerNumber.includes('@') ? ownerNumber : `${ownerNumber}@s.whatsapp.net`)
+      const ownerSource = configuredOwner || sock?.user?.id || '';
+      const ownerJid = ownerSource
+        ? normalizeJidWithLid(ownerSource.includes('@') ? ownerSource : `${ownerSource}@s.whatsapp.net`)
         : null;
 
       if (!ownerJid) {
@@ -200,13 +285,14 @@ module.exports = {
         await sock.sendMessage(ownerJid, {
           video: buffer,
           caption,
-          mimetype: 'video/mp4'
+          gifPlayback: mediaMessage.gifPlayback === true,
+          mimetype: mediaMessage.mimetype || 'video/mp4'
         });
       } else if (/image/.test(mtype)) {
         await sock.sendMessage(ownerJid, {
           image: buffer,
           caption,
-          mimetype: 'image/jpeg'
+          mimetype: mediaMessage.mimetype || 'image/jpeg'
         });
       } else if (/audio/.test(mtype)) {
         await sock.sendMessage(ownerJid, {
