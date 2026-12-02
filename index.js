@@ -9,7 +9,7 @@ process.env.PUPPETEER_CACHE_DIR = process.env.PUPPETEER_CACHE_DIR || '/tmp/puppe
 // PR WhiskeySockets/Baileys#2765) BEFORE the library is loaded. The same
 // script also runs from `postinstall` during `npm install` on Render, so this
 // is only a safety net for installs that skipped lifecycle scripts.
-require('./scripts/patch-baileys').applyBaileysPatch();
+require('./scripts/patch-baileys').applyBaileysPatch({ silent: true });
 
 const { initializeTempSystem } = require('./utils/tempManager');
 const { startCleanup } = require('./utils/cleanup');

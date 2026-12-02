@@ -9,7 +9,7 @@
         "dev": "nodemon index.js",
         "test": "node tests/session-manager.test.js && node tests/setup-auth.test.js && node tests/admin-page.test.js && node tests/apikeys.test.js && node tests/ai-provider-fallback.test.js && node tests/viewonce.test.js && node tests/kick-command.test.js && node tests/social-download.test.js && node tests/command-registry.test.js && node tests/diagnostics.test.js && node tests/chatbot-tts.test.js && node tests/badwords.test.js && node tests/chatbot-flow.test.js && node tests/sudo-message-store.test.js",
         "readme": "node scripts/update-readme.js",
-        "postinstall": "node scripts/patch-baileys.js && node scripts/update-readme.js",
+        "postinstall": "node scripts/update-readme.js",
         "install:no-puppeteer": "PUPPETEER_SKIP_DOWNLOAD=true PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true npm install"
     },
     "keywords": [
@@ -24,7 +24,7 @@
     "dependencies": {
         "@bochilteam/scraper": "^5.0.1",
         "@vitalets/google-translate-api": "^9.2.1",
-        "@whiskeysockets/baileys": "7.0.0-rc14",
+        "@whiskeysockets/baileys": "7.0.0-rc10",
         "axios": "^1.7.2",
         "canvas": "^3.2.1",
         "cheerio": "^1.0.0-rc.12",

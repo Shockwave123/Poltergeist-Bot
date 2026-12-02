@@ -32,7 +32,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const EXPECTED_VERSION = '7.0.0-rc14';
+const EXPECTED_VERSION = null; // Version-agnostic - will attempt patches on any installed version
 const BAILEYS_DIR = path.join(__dirname, '..', 'node_modules', '@whiskeysockets', 'baileys');
 
 const readVersion = () => {
@@ -324,8 +324,10 @@ const applyBaileysPatch = ({ silent } = {}) => {
   const version = readVersion();
   if (!version) {
     log('[baileys-patch] could not read the installed Baileys version - attempting the patch anyway.');
-  } else if (version !== EXPECTED_VERSION) {
+  } else if (EXPECTED_VERSION !== null && version !== EXPECTED_VERSION) {
     log(`[baileys-patch] WARNING: installed Baileys is ${version}, but this patch targets ${EXPECTED_VERSION}. Attempting anyway; if an edit does not apply, pin "${EXPECTED_VERSION}" in package.json.`);
+  } else if (version) {
+    log(`[baileys-patch] installed Baileys version: ${version} (patch attempts are version-agnostic)`);
   }
 
   const results = EDITS.map(applyEdit);

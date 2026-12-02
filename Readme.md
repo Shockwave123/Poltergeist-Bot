@@ -71,7 +71,7 @@ npm run readme
 | --- | --- |
 | 🤖 **Bot version** | `4.5.1` |
 | ⚡ **Commands** | **252** across **10** categories (prefix `.`) |
-| 📦 **Direct dependencies** | **27** |
+| 📦 **Direct dependencies** | **30** |
 | 🟢 **Node.js required** | `>=20.19` |
 
 <details>
