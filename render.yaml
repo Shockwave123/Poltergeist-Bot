@@ -66,3 +66,21 @@ services:
         sync: false
       - key: OPENWEATHER_API_KEY
         sync: false
+      # --- AI performance tuning (free-tier friendly) ---
+      # Shorter AI timeouts = faster failover to the next provider
+      - key: AI_REQUEST_TIMEOUT_MS
+        value: "30000"
+      # Lower socket count reduces memory pressure on 512MB instances
+      - key: AI_MAX_SOCKETS
+        value: "25"
+      # --- AI rate-limit display defaults (.credit command) ---
+      - key: GEMINI_RPM_LIMIT
+        value: "10"
+      - key: GEMINI_TPM_LIMIT
+        value: "250000"
+      - key: GEMINI_RPD_LIMIT
+        value: "250"
+      - key: NVIDIA_RPM_LIMIT
+        value: "40"
+      - key: NVIDIA_RPD_LIMIT
+        value: "500"

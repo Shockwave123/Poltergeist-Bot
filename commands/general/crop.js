@@ -38,11 +38,17 @@ const resolveMedia = (message) => {
 module.exports = {
   name: 'crop',
   aliases: ['square', 'cropper'],
-  description: 'Crop sticker/image/video to a perfect square sticker (animated for videos)',
-  usage: '.crop (reply to sticker/image/video)',
+  description: 'Crop sticker/image/video to a perfect square sticker. Add "audio" or "-a" to keep sound (videos).',
+  usage: '.crop (reply to sticker/image/video) | .crop audio (sound sticker)',
   category: 'general',
-  
+
   async execute(sock, msg, args, extra) {
+    // Sound-sticker mode: ".crop audio" / ".crop -a"
+    const wantSound = args.some((a) => /^(audio|-a|sound|withsound)$/i.test(a));
+    if (wantSound) {
+      return executeSoundCrop(sock, msg, extra);
+    }
+
     // Declare temp files outside try block so they're available in finally
     const tmpDir = getTempDir();
     const tempInput = path.join(tmpDir, `temp_${Date.now()}`);
@@ -202,3 +208,88 @@ module.exports = {
     }
   }
 };
+
+/**
+ * Sound-crop path: center-crop video to square + keep audio -> audioStickerMessage
+ */
+async function executeSoundCrop(sock, msg, extra) {
+  const chatId = extra.from;
+  const crypto = require('crypto');
+  const webp = require('node-webpmux');
+  const config = require('../../config');
+  const {
+    buildSoundSticker,
+    convertVideoToSoundStickerParts,
+  } = require('../../utils/audioSticker');
+
+  const tmpDir = getTempDir();
+  const tempInput = path.join(tmpDir, `cropss_${Date.now()}`);
+  let tempFiles = [tempInput];
+
+  try {
+    // Resolve quoted video
+    let targetMessage = msg;
+    if (msg.message?.extendedTextMessage?.contextInfo?.quotedMessage) {
+      const quotedInfo = msg.message.extendedTextMessage.contextInfo;
+      targetMessage = {
+        key: {
+          remoteJid: extra.from,
+          id: quotedInfo.stanzaId,
+          participant: quotedInfo.participant
+        },
+        message: quotedInfo.quotedMessage
+      };
+    }
+
+    const videoMessage = targetMessage.message?.videoMessage || targetMessage.message?.gifMessage;
+    if (!videoMessage) {
+      return extra.reply('🎵 Sound crop needs a *video*. Reply to a video with sound and try `.crop audio`.');
+    }
+
+    // Download
+    const { downloadContentFromMessage } = require('@whiskeysockets/baileys');
+    const stream = await downloadContentFromMessage(videoMessage, 'video');
+    const chunks = [];
+    for await (const chunk of stream) chunks.push(chunk);
+    const videoBuffer = Buffer.concat(chunks);
+
+    if (!videoBuffer || !videoBuffer.length) {
+      return extra.reply('❌ Failed to download media. Please try again.');
+    }
+    if (videoBuffer.length > 50 * 1024 * 1024) {
+      return extra.reply(`❌ File too large: ${(videoBuffer.length / 1024 / 1024).toFixed(2)}MB (max: 50MB)`);
+    }
+
+    await extra.reply('⏳ Building sound sticker (square crop)...');
+
+    // Convert with square center-crop visual + audio
+    const { webp: visual, audio } = await convertVideoToSoundStickerParts(videoBuffer, { maxSeconds: 10 });
+
+    // Embed pack EXIF
+    const img = new webp.Image();
+    await img.load(visual);
+    const json = {
+      'sticker-pack-id': crypto.randomBytes(32).toString('hex'),
+      'sticker-pack-name': config.packname || 'Made by',
+      'emojis': ['✂️']
+    };
+    const exifAttr = Buffer.from([0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x41, 0x57, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x16, 0x00, 0x00, 0x00]);
+    const jsonBuffer = Buffer.from(JSON.stringify(json), 'utf8');
+    const exif = Buffer.concat([exifAttr, jsonBuffer]);
+    exif.writeUIntLE(jsonBuffer.length, 14, 4);
+    img.exif = exif;
+    const webpWithExif = await img.save(null);
+
+    // Build + send
+    const waMsg = await buildSoundSticker(sock, webpWithExif, audio, { jid: chatId });
+    await sock.relayMessage(chatId, waMsg.message, { messageId: waMsg.key.id });
+  } catch (error) {
+    console.error('Sound crop error:', error);
+    const hint = /no audio/i.test(error.message || '')
+      ? 'The video does not seem to have an audio track.'
+      : 'Make sure the video has sound and is under 50MB.';
+    await extra.reply('❌ Failed to create sound sticker. ' + hint);
+  } finally {
+    tempFiles.forEach((file) => deleteTempFile(file));
+  }
+}

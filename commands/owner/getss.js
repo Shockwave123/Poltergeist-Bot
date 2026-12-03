@@ -11,7 +11,14 @@ const { normalizeJidWithLid } = require('../../utils/jidHelper');
 
 module.exports = {
   name: 'getss',
-  aliases: ['statusget', 'getstatus'],
+  aliases: [
+    'statusget', 'getstatus',
+    // short saves - less typing when grabbing a status
+    // (note: '.ss' is taken by ssweb.js and '.steal' by take.js, so they are not here)
+    'save', 'savestatus', 'savess', 'keeps', 'keepstatus',
+    'takess', 'snag', 'grab', 'grabstatus', 'mine',
+    'sendss', 'sendtome', 'forwardss', 'fwdss', 'gotss',
+  ],
   category: 'owner',
   description: 'Send any replied-to message/status to your owner DM',
   usage: '.getss (reply to any message/status)',

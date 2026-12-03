@@ -5,9 +5,11 @@
 
 const { buildComparableIds } = require('./jidHelper');
 
-const MAX_CHATS = 100;
-const MAX_MESSAGES_PER_CHAT = 50;
-const MAX_VIEW_ONCE_MESSAGES = 100;
+// Render free tier (512MB): keep the cache modest. 60 chats x 40 msgs is plenty
+// for view-once recovery and message retries while using far less RAM.
+const MAX_CHATS = 60;
+const MAX_MESSAGES_PER_CHAT = 40;
+const MAX_VIEW_ONCE_MESSAGES = 60;
 
 const store = {
   messages: new Map(),
