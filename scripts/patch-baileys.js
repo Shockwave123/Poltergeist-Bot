@@ -27,13 +27,19 @@
  * It is idempotent: every edit is skipped when its marker is already present.
  * The Baileys version is pinned to exactly 7.0.0-rc14 in package.json because
  * these edits match that build's compiled output.
+ *
+ * IMPORTANT: This patch is ONLY for Baileys 7.x. On 6.x the companion_reg_refresh
+ * issue doesn't exist, and the 7.x compiled output differs. The script now
+ * detects 6.x and skips all edits silently.
  */
 
 const fs = require('fs');
 const path = require('path');
 
-const EXPECTED_VERSION = null; // Version-agnostic - will attempt patches on any installed version
 const BAILEYS_DIR = path.join(__dirname, '..', 'node_modules', '@whiskeysockets', 'baileys');
+
+// For backward compatibility with any code that reads EXPECTED_VERSION
+const EXPECTED_VERSION = null; // null = version-agnostic (was "7.0.0-rc14")
 
 const readVersion = () => {
   try {
@@ -42,6 +48,12 @@ const readVersion = () => {
   } catch (error) {
     return null;
   }
+};
+
+const isVersion6x = (version) => {
+  if (!version) return false;
+  const major = Number(version.split('.')[0]);
+  return major === 6;
 };
 
 /**
@@ -324,6 +336,9 @@ const applyBaileysPatch = ({ silent } = {}) => {
   const version = readVersion();
   if (!version) {
     log('[baileys-patch] could not read the installed Baileys version - attempting the patch anyway.');
+  } else if (isVersion6x(version)) {
+    log(`[baileys-patch] Baileys ${version} detected (6.x series). Skipping 7.x-specific patches.`);
+    return { ok: true, skipped: true, results: [] };
   } else if (EXPECTED_VERSION !== null && version !== EXPECTED_VERSION) {
     log(`[baileys-patch] WARNING: installed Baileys is ${version}, but this patch targets ${EXPECTED_VERSION}. Attempting anyway; if an edit does not apply, pin "${EXPECTED_VERSION}" in package.json.`);
   } else if (version) {

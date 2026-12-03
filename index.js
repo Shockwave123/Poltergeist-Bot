@@ -6,9 +6,7 @@ process.env.PUPPETEER_SKIP_CHROMIUM_DOWNLOAD = 'true';
 process.env.PUPPETEER_CACHE_DIR = process.env.PUPPETEER_CACHE_DIR || '/tmp/puppeteer_cache_disabled';
 
 // Patch the pinned Baileys build with the companion_reg_refresh fix (upstream
-// PR WhiskeySockets/Baileys#2765) BEFORE the library is loaded. The same
-// script also runs from `postinstall` during `npm install` on Render, so this
-// is only a safety net for installs that skipped lifecycle scripts.
+// PR WhiskeySockets/Baileys#2765) BEFORE the library is loaded.
 require('./scripts/patch-baileys').applyBaileysPatch({ silent: true });
 
 const { initializeTempSystem } = require('./utils/tempManager');
@@ -1107,11 +1105,16 @@ async function startBot(reason = 'startup') {
       syncFullHistory: false,
       downloadHistory: false,
       markOnlineOnConnect: false,
-      connectTimeoutMs: 60000,
-      defaultQueryTimeoutMs: 60000,
-      keepAliveIntervalMs: 30000,
-      retryRequestDelayMs: 2000,
-      qrTimeout: 60000,
+      // --- Latency / reliability optimizations ---
+      connectTimeoutMs: 30000,          // faster failover on initial connect
+      defaultQueryTimeoutMs: 20000,     // tighter request timeout
+      keepAliveIntervalMs: 15000,       // more frequent keep-alive to detect drops faster
+      retryRequestDelayMs: 1000,        // faster retry on transient failures
+      qrTimeout: 45000,                 // shorter QR validity (reconnects faster)
+      // Connection resilience
+      maxMsgRetryCount: 3,              // retry failed message sends
+      fireInitQueries: true,            // pre-fetch contacts/chats on connect
+      // Message fetch: use in-memory store for instant retries (view-once, etc.)
       getMessage: async (key) => (await store.loadMessage(key.remoteJid, key.id))?.message
     });
 

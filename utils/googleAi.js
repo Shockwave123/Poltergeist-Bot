@@ -5,13 +5,26 @@
 
 const axios = require('axios');
 const config = require('../config');
+const aiUsage = require('./aiUsage');
+
+// Reuse a single axios instance with connection pooling for all AI requests
+// This reduces DNS/TCP/TLS overhead on repeated requests
+const aiAxios = axios.create({
+  maxRedirects: 2,
+  httpAgent: new (require('http').Agent)({ keepAlive: true, maxSockets: 50, maxFreeSockets: 10 }),
+  httpsAgent: new (require('https').Agent)({ keepAlive: true, maxSockets: 50, maxFreeSockets: 10 }),
+});
 
 // ==========================================
 // Google Gemini Configuration & Fallbacks
 // ==========================================
+// Order: fastest/cheapest first → slowest last
+// Flash-lite variants prioritized for lower latency and cost
 const GEMINI_STATIC_MODELS = [
   'gemini-3.8-flash',
+  'gemini-3.8-flash-lite',
   'gemini-3.6-flash',
+  'gemini-3.6-flash-lite',
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
 ];
@@ -24,19 +37,23 @@ const workingGeminiModelCache = new Map(); // apiKey -> model name that last suc
 // ==========================================
 // OpenRouter Configuration & Fallbacks
 // ==========================================
+// Order: fastest/cheapest first → slowest/expensive last
+// Flash-class models prioritized for latency; free models kept for cost
 const OPENROUTER_TEXT_MODELS = [
-  'openrouter/auto',
-  'google/gemini-2.0-flash-001',
-  'deepseek/deepseek-chat',
-  'meta-llama/llama-3.3-70b-instruct:free',
-  'mistralai/mistral-small-24b-instruct-2501:free',
+  'openrouter/auto',                          // auto-select best available
+  'google/gemini-2.0-flash-001',             // fastest Gemini via OpenRouter
+  'google/gemini-2.0-flash-lite-preview',    // even faster, cheaper
+  'deepseek/deepseek-chat',                  // fast, low-cost
+  'meta-llama/llama-3.3-70b-instruct:free',  // free tier
+  'mistralai/mistral-small-24b-instruct:free', // free tier
 ];
 
 const OPENROUTER_VISION_MODELS = [
-  'google/gemini-2.0-flash-001',
-  'meta-llama/llama-3.2-11b-vision-instruct:free',
-  'qwen/qwen-2.5-vl-72b-instruct:free',
-  'openai/gpt-4o-mini',
+  'google/gemini-2.0-flash-001',             // fastest vision
+  'google/gemini-2.0-flash-lite-preview',    // faster, cheaper vision
+  'meta-llama/llama-3.2-11b-vision-instruct:free', // free vision
+  'qwen/qwen-2.5-vl-72b-instruct:free',      // free vision
+  'openai/gpt-4o-mini',                      // paid, fallback only
 ];
 
 const workingOpenRouterModelCache = new Map(); // apiKey -> model name that last succeeded
@@ -153,13 +170,16 @@ function detectProviderFromKey(key) {
   return clean.startsWith('sk-or-') || clean.startsWith('sk-') ? 'openrouter' : 'gemini';
 }
 
-/** Provider try-order (AI_PROVIDER_PRIORITY can reorder any configured providers). */
+/** Provider try-order (AI_PROVIDER_PRIORITY can reorder any configured providers).
+ *  Default order: prioritize fastest/cheapest providers first for lower latency.
+ */
 function providerPriority() {
   const configured = String(process.env.AI_PROVIDER_PRIORITY || '')
     .toLowerCase()
     .split(/[\s,;]+/)
     .filter((provider) => SUPPORTED_PROVIDERS.includes(provider));
-  return [...new Set([...configured, ...SUPPORTED_PROVIDERS])];
+  const defaultPriority = ['gemini', 'openrouter', 'nvidia', 'zai']; // gemini flash is typically fastest
+  return [...new Set([...configured, ...defaultPriority])];
 }
 
 /** Read every key configured for a provider (several keys per variable are supported). */
@@ -243,7 +263,7 @@ function classifyAiError(error) {
 }
 
 function getRequestTimeout(options, fallback) {
-  const configuredTimeout = Number(options.timeout) > 0 ? Number(options.timeout) : fallback;
+  const configuredTimeout = Number(options.timeout) > 0 ? Number(options.timeout) : Math.min(fallback, 30000);
   if (!Number.isFinite(options.deadline)) return configuredTimeout;
 
   const remaining = options.deadline - Date.now();
@@ -350,7 +370,7 @@ async function discoverGeminiModels(apiKey, options = {}) {
   const cached = discoveredGeminiModelsCache.get(apiKey);
   if (cached && Date.now() - cached.fetchedAt < MODEL_CACHE_TTL) return cached.models;
 
-  const response = await axios.get('https://generativelanguage.googleapis.com/v1beta/models', {
+  const response = await aiAxios.get('https://generativelanguage.googleapis.com/v1beta/models', {
     params: { pageSize: 100 },
     headers: { 'x-goog-api-key': apiKey },
     timeout: getRequestTimeout(options, 30000),
@@ -397,12 +417,12 @@ async function generateGeminiContent(parts, apiKey, options = {}) {
     const maxAttempts = options.fast ? 1 : 2;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
-        return await axios.post(apiUrl, payload, {
+        return await aiAxios.post(apiUrl, payload, {
           headers: {
             'Content-Type': 'application/json',
             'x-goog-api-key': apiKey,
           },
-          timeout: getRequestTimeout(options, 90000),
+          timeout: getRequestTimeout(options, 30000), // reduced from 90s
         });
       } catch (error) {
         lastError = error;
@@ -414,7 +434,7 @@ async function generateGeminiContent(parts, apiKey, options = {}) {
         if (status === 429 && attempt === 2) return null; // Quota exhausted, try fallback
         const retryable = !error.response || status === 408 || status === 429 || status >= 500;
         if (attempt === maxAttempts || !retryable) throw error;
-        await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
+        await new Promise((resolve) => setTimeout(resolve, 300 * attempt)); // reduced from 500ms
       }
     }
     return null;
@@ -458,6 +478,10 @@ async function generateGeminiContent(parts, apiKey, options = {}) {
     .trim();
 
   if (!text) throw new Error('Google Gemini returned an empty response.');
+
+  // Track this request for rate-limit monitoring (.credit command)
+  const tokensUsed = aiUsage.estimateTokens(parts);
+  aiUsage.record('gemini', tokensUsed);
 
   const usedModel = tried[tried.length - 1];
   if (usedModel) workingGeminiModelCache.set(apiKey, usedModel);
@@ -515,7 +539,7 @@ async function generateOpenRouterContent(parts, apiKey, options = {}) {
   for (const model of modelsToTry) {
     tried.push(model);
     try {
-      const response = await axios.post(
+      const response = await aiAxios.post(
         'https://openrouter.ai/api/v1/chat/completions',
         {
           model,
@@ -530,12 +554,16 @@ async function generateOpenRouterContent(parts, apiKey, options = {}) {
             'X-Title': 'Poltergeist MD WhatsApp Bot',
             'Content-Type': 'application/json',
           },
-          timeout: getRequestTimeout(options, 90000),
+          timeout: getRequestTimeout(options, 30000), // reduced from 90s
         }
       );
 
       const content = response.data?.choices?.[0]?.message?.content;
       if (content && typeof content === 'string' && content.trim()) {
+        // Track OpenRouter request for rate-limit monitoring
+        const tokensUsed = aiUsage.estimateTokens(parts);
+        aiUsage.record('openrouter', tokensUsed);
+
         workingOpenRouterModelCache.set(apiKey, model);
         return content.trim();
       }
@@ -583,7 +611,7 @@ async function generateCompatibleProviderContent(parts, apiKey, provider, option
       baseUrl: process.env.ZAI_BASE_URL || 'https://api.z.ai/api/paas/v4',
       model: process.env.ZAI_MODEL || 'glm-5.3'
     };
-  const response = await axios.post(
+  const response = await aiAxios.post(
     `${settings.baseUrl.replace(/\/+$/, '')}/chat/completions`,
     {
       model: settings.model,
@@ -597,7 +625,7 @@ async function generateCompatibleProviderContent(parts, apiKey, provider, option
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json'
       },
-      timeout: getRequestTimeout(options, 90000)
+      timeout: getRequestTimeout(options, 30000) // reduced from 90s
     }
   );
   const content = response.data?.choices?.[0]?.message?.content;
@@ -607,6 +635,11 @@ async function generateCompatibleProviderContent(parts, apiKey, provider, option
   if (!text || typeof text !== 'string' || !text.trim()) {
     throw new Error(`${providerLabel(provider)} returned an empty response.`);
   }
+
+  // Track NVIDIA/Z.AI requests for rate-limit monitoring
+  const tokensUsed = aiUsage.estimateTokens(parts);
+  aiUsage.record(provider, tokensUsed);
+
   return text.trim();
 }
 
@@ -712,4 +745,6 @@ module.exports = {
   providerLabel,
   detectProviderFromKey,
   classifyAiError,
+  // for .credit command - current usage vs. limits for all providers
+  getProviderUsage: (provider) => aiUsage.snapshot(provider),
 };

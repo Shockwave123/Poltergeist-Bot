@@ -39,6 +39,18 @@ module.exports = {
       crashWindowMs: Number(process.env.CRASH_WINDOW_MS) || 10 * 60 * 1000
     },
 
+    // Performance tuning (override via env vars)
+    performance: {
+      // Connection pool for AI API calls (higher = more concurrent, but more RAM)
+      aiMaxSockets: Number(process.env.AI_MAX_SOCKETS) || 50,
+      // Request timeout for AI APIs (ms) - lower = faster failover
+      aiRequestTimeoutMs: Number(process.env.AI_REQUEST_TIMEOUT_MS) || 30000,
+      // Model selection: 'fast' uses only top 2 candidates per provider
+      aiFastMode: process.env.AI_FAST_MODE === 'true',
+      // Skip heavy logging in production
+      verboseLogging: process.env.VERBOSE_LOGGING === 'true',
+    },
+
     // Sticker Configuration
     packname: 'Poltergeist MD',
 

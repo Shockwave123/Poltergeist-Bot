@@ -1,0 +1,20 @@
+{
+  "enabled": false,
+  "chatId": null,
+  "dmEnabled": false,
+  "personality": null,
+  "history": {
+    "test-chat": [
+      "remember this"
+    ]
+  },
+  "conversations": {
+    "test-chat": [
+      {
+        "role": "user",
+        "text": "remember this",
+        "timestamp": 1796295577062
+      }
+    ]
+  }
+}
