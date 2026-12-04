@@ -15,7 +15,30 @@
 <body>
   <canvas id="webgl-canvas" aria-hidden="true"></canvas>
 
-  <main id="login-screen" class="login-shell" role="main">
+  <!-- Liquid Glass Cursor Layer -->
+  <div id="glass-cursor" class="glass-cursor" aria-hidden="true">
+    <div class="cursor-glass"></div>
+    <div class="cursor-ring"></div>
+    <div class="cursor-dot"></div>
+  </div>
+
+  <!-- Loading Screen -->
+  <div id="loading-screen" class="loading-screen" role="status" aria-live="polite">
+    <div class="loading-inner">
+      <div class="loading-glass">
+        <div class="loading-orb"></div>
+        <div class="loading-ring"></div>
+        <div class="loading-ring loading-ring-2"></div>
+        <div class="loading-ring loading-ring-3"></div>
+      </div>
+      <p class="loading-text" id="loading-text">Initializing connection layer…</p>
+      <div class="loading-progress" aria-hidden="true">
+        <span id="loading-bar"></span>
+      </div>
+    </div>
+  </div>
+
+  <main id="login-screen" class="login-shell" role="main" hidden>
     <section class="login-card" aria-labelledby="login-heading">
       <div class="login-visual" aria-hidden="true">
         <img class="visual-photo" src="/assets/bot_image.jpg" alt="">
@@ -43,7 +66,7 @@
         <form id="login-form" autocomplete="on" novalidate>
           <div class="field-group">
             <label for="admin-password">Setup password</label>
-            <div class="input-shell password-field">
+            <div class="input-shell password-field" id="password-shell">
               <input
                 id="admin-password"
                 name="password"
@@ -62,6 +85,10 @@
               >
                 <span class="btn-text">SHOW</span>
               </button>
+              <div class="password-strength" aria-hidden="true">
+                <span class="strength-bar"></span>
+                <span class="strength-text"></span>
+              </div>
             </div>
             <p id="password-hint" class="form-hint">Minimum 16 characters, configured via <code>SETUP_PASSWORD</code>.</p>
           </div>
@@ -72,7 +99,7 @@
             <span class="btn-loader" aria-hidden="true"></span>
           </button>
 
-          <p id="login-error" class="form-message" role="alert" aria-live="assertive"></p>
+          <p id="login-error" class="form-message error-message" role="alert" aria-live="assertive"></p>
         </form>
 
         <div class="secure-note">
@@ -127,7 +154,7 @@
       </section>
 
       <section class="connection-grid">
-        <article class="panel qr-panel">
+        <article class="panel qr-panel" data-3d-card>
           <div class="panel-heading">
             <div>
               <p class="eyebrow">01 // QR HANDSHAKE</p>
@@ -149,7 +176,7 @@
           </div>
         </article>
 
-        <article class="panel pairing-panel">
+        <article class="panel pairing-panel" data-3d-card>
           <div class="panel-heading">
             <div>
               <p class="eyebrow">02 // PHONE PAIRING</p>
@@ -161,7 +188,7 @@
 
           <form id="pair-form" class="pair-form" novalidate>
             <label for="phone-number">WhatsApp number with country code</label>
-            <div class="input-shell phone-field">
+            <div class="input-shell phone-field" id="phone-shell">
               <span class="dial-prefix" aria-hidden="true">+</span>
               <input
                 id="phone-number"
@@ -184,7 +211,7 @@
             <p id="pair-message" class="form-message" role="alert" aria-live="assertive"></p>
           </form>
 
-          <div id="pair-code-card" class="pair-code-card hidden">
+          <div id="pair-code-card" class="pair-code-card hidden" data-3d-card>
             <span class="eyebrow">ENTER THIS CODE ON YOUR PHONE</span>
             <strong id="pair-code" class="pair-code"></strong>
             <span id="pair-code-countdown" class="muted">Expires in --</span>

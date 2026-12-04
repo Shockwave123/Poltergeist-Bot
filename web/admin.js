@@ -7,13 +7,57 @@ gsap.registerPlugin(ScrollTrigger);
 
 const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+// ========================================================================
+// Error Message Variants Palette
+// ========================================================================
+const ERROR_VARIANTS = [
+  { name: 'shake', class: 'variant-shake', weight: 2 },
+  { name: 'glitch', class: 'variant-glitch', weight: 2 },
+  { name: 'bounce', class: 'variant-bounce', weight: 1 },
+  { name: 'pulse', class: 'variant-pulse', weight: 1 },
+];
+
+function pickErrorVariant() {
+  const total = ERROR_VARIANTS.reduce((sum, v) => sum + v.weight, 0);
+  let r = Math.random() * total;
+  for (const v of ERROR_VARIANTS) {
+    r -= v.weight;
+    if (r <= 0) return v.class;
+  }
+  return 'variant-shake';
+}
+
+const ERROR_MESSAGES = [
+  'Access denied. The cipher does not match.',
+  'Authentication failed. Invalid credentials.',
+  'Password rejected. Try a different sequence.',
+  'Key mismatch. The lock remains sealed.',
+  'Authorization error. Credentials not recognized.',
+  'Security breach detected. Access revoked.',
+  'Wrong passphrase. The gateway stays closed.',
+  'Invalid token. Session cannot be established.',
+];
+
+function pickErrorMessage() {
+  return ERROR_MESSAGES[Math.floor(Math.random() * ERROR_MESSAGES.length)];
+}
+
+// ========================================================================
+// AdminApp Class
+// ========================================================================
 class AdminApp {
   constructor() {
     this.canvas = document.getElementById('webgl-canvas');
     this.loginScreen = document.getElementById('login-screen');
     this.dashboard = document.getElementById('dashboard');
+    this.loadingScreen = document.getElementById('loading-screen');
+    this.loadingText = document.getElementById('loading-text');
+    this.loadingBar = document.getElementById('loading-bar');
     this.loginForm = document.getElementById('login-form');
     this.passwordInput = document.getElementById('admin-password');
+    this.passwordShell = document.getElementById('password-shell');
+    this.strengthBar = this.passwordShell?.querySelector('.strength-bar');
+    this.strengthText = this.passwordShell?.querySelector('.strength-text');
     this.loginButton = document.getElementById('login-button');
     this.loginError = document.getElementById('login-error');
     this.pairForm = document.getElementById('pair-form');
@@ -22,12 +66,18 @@ class AdminApp {
     this.pairCodeCard = document.getElementById('pair-code-card');
     this.qrImage = document.getElementById('qr-image');
     this.qrPlaceholder = document.getElementById('qr-placeholder');
+    this.qrFrame = document.getElementById('qr-frame');
     this.connectionBanner = document.getElementById('connection-banner');
     this.connectionPill = document.getElementById('connection-pill');
     this.stateOrb = document.getElementById('state-orb');
     this.stateLabel = document.getElementById('state-label');
     this.refreshButton = document.getElementById('refresh-button');
     this.togglePasswordBtn = document.getElementById('toggle-password');
+    this.phoneShell = document.getElementById('phone-shell');
+
+    // Liquid glass cursor
+    this.glassCursor = document.getElementById('glass-cursor');
+    this.cursorVisible = true;
 
     this.timers = { qr: null, pairing: null };
     this.pollTimer = null;
@@ -36,6 +86,7 @@ class AdminApp {
     this.lastPairingCode = '';
     this.lastStatusKind = 'wait';
     this.dashboardAnimated = false;
+    this.loadingProgress = 0;
 
     this.three = {
       scene: null,
@@ -45,8 +96,8 @@ class AdminApp {
       points: null,
       basePositions: null,
       pointer: { x: 0, y: 0, targetX: 0, targetY: 0 },
-      targetColor: new THREE.Color(0x2ee6d6),
-      currentColor: new THREE.Color(0x2ee6d6),
+      targetColor: new THREE.Color(0x1de9d6),
+      currentColor: new THREE.Color(0x1de9d6),
       rafId: null,
       time: 0
     };
@@ -57,15 +108,59 @@ class AdminApp {
 
   async init() {
     this.bindEvents();
+    this.initGlassCursor();
     this.initThreeJS();
     this.initLenis();
-    this.animateLoginEntrance();
+    this.startLoadingSequence();
     await this.checkSession();
   }
 
-  /* ------------------------------------------------------------------------ */
-  /* Three.js Topographic Signal Field                                        */
-  /* ------------------------------------------------------------------------ */
+  // ========================================================================
+  // Liquid Glass Cursor
+  // ========================================================================
+  initGlassCursor() {
+    if (prefersReducedMotion || window.matchMedia('(pointer: coarse)').matches) {
+      this.glassCursor.classList.add('hidden');
+      return;
+    }
+
+    let mouseX = 0, mouseY = 0;
+    let currentX = 0, currentY = 0;
+
+    document.addEventListener('pointermove', (e) => {
+      mouseX = e.clientX;
+      mouseY = e.clientY;
+    }, { passive: true });
+
+    const animateCursor = () => {
+      currentX += (mouseX - currentX) * 0.18;
+      currentY += (mouseY - currentY) * 0.18;
+      this.glassCursor.style.transform = `translate(${currentX - 24}px, ${currentY - 24}px)`;
+      requestAnimationFrame(animateCursor);
+    };
+    animateCursor();
+
+    // Interacting state for cursor
+    const interactiveElements = 'a, button, input, .panel[data-3d-card], .qr-frame, .pair-code-card, .icon-button';
+    document.addEventListener('pointerover', (e) => {
+      if (e.target.closest(interactiveElements)) {
+        this.glassCursor.classList.add('interacting', 'expanded');
+      }
+    });
+    document.addEventListener('pointerout', (e) => {
+      if (!e.target.closest(interactiveElements)) {
+        this.glassCursor.classList.remove('interacting', 'expanded');
+      }
+    });
+
+    // Hide cursor when leaving window
+    document.addEventListener('pointerleave', () => this.glassCursor.classList.add('hidden'));
+    document.addEventListener('pointerenter', () => this.glassCursor.classList.remove('hidden'));
+  }
+
+  // ========================================================================
+  // Three.js Topographic Signal Field
+  // ========================================================================
   initThreeJS() {
     if (prefersReducedMotion || !this.canvas) {
       if (this.canvas) this.canvas.style.display = 'none';
@@ -74,7 +169,7 @@ class AdminApp {
 
     try {
       const scene = new THREE.Scene();
-      scene.fog = new THREE.FogExp2(0x06080c, 0.022);
+      scene.fog = new THREE.FogExp2(0x05070a, 0.022);
 
       const camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.1, 200);
       camera.position.set(0, 12, 34);
@@ -88,7 +183,7 @@ class AdminApp {
       });
       renderer.setSize(window.innerWidth, window.innerHeight);
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-      renderer.setClearColor(0x06080c, 1);
+      renderer.setClearColor(0x05070a, 1);
 
       const segmentsX = window.innerWidth < 768 ? 36 : 58;
       const segmentsY = window.innerWidth < 768 ? 24 : 38;
@@ -100,7 +195,7 @@ class AdminApp {
       basePositions.set(posAttr.array);
 
       const wireMaterial = new THREE.MeshBasicMaterial({
-        color: 0x2ee6d6,
+        color: 0x1de9d6,
         wireframe: true,
         transparent: true,
         opacity: 0.11
@@ -110,7 +205,7 @@ class AdminApp {
       scene.add(wireframe);
 
       const pointMaterial = new THREE.PointsMaterial({
-        color: 0x7c6cff,
+        color: 0x8b7cff,
         size: 0.16,
         transparent: true,
         opacity: 0.35,
@@ -144,7 +239,6 @@ class AdminApp {
 
       this.animateThreeJS();
     } catch (error) {
-      // Gracefully fall back to solid obsidian background if WebGL is unavailable.
       this.canvas.style.display = 'none';
     }
   }
@@ -190,9 +284,9 @@ class AdminApp {
     this.three.rafId = requestAnimationFrame(() => this.animateThreeJS());
   }
 
-  /* ------------------------------------------------------------------------ */
-  /* Lenis Smooth Scroll & GSAP                                               */
-  /* ------------------------------------------------------------------------ */
+  // ========================================================================
+  // Lenis Smooth Scroll & GSAP
+  // ========================================================================
   initLenis() {
     if (prefersReducedMotion) return;
 
@@ -210,19 +304,63 @@ class AdminApp {
     gsap.ticker.lagSmoothing(0);
   }
 
+  // ========================================================================
+  // Loading Sequence
+  // ========================================================================
+  startLoadingSequence() {
+    const steps = [
+      { text: 'Initializing connection layer…', progress: 15 },
+      { text: 'Loading cryptographic primitives…', progress: 30 },
+      { text: 'Establishing secure channel…', progress: 50 },
+      { text: 'Verifying session integrity…', progress: 70 },
+      { text: 'Handshake complete. Ready.', progress: 100 },
+    ];
+
+    let stepIndex = 0;
+
+    const runStep = () => {
+      if (stepIndex >= steps.length) {
+        this.finishLoading();
+        return;
+      }
+
+      const step = steps[stepIndex];
+      this.loadingText.textContent = step.text;
+      gsap.to(this.loadingBar, {
+        width: `${step.progress}%`,
+        duration: 0.6,
+        ease: 'power2.out',
+        onComplete: () => {
+          stepIndex++;
+          setTimeout(runStep, stepIndex === steps.length - 1 ? 300 : 150);
+        }
+      });
+    };
+
+    runStep();
+  }
+
+  finishLoading() {
+    this.loadingScreen.classList.add('complete');
+    setTimeout(() => {
+      this.loadingScreen.style.display = 'none';
+      this.animateLoginEntrance();
+    }, 600);
+  }
+
   animateLoginEntrance() {
     if (prefersReducedMotion) return;
     gsap.from('.login-card', {
       opacity: 0,
       y: 22,
-      duration: 0.65,
+      duration: 0.8,
       ease: 'power3.out',
       clearProps: 'opacity,transform'
     });
     gsap.from('.login-form-wrap > *', {
       opacity: 0,
       y: 12,
-      duration: 0.5,
+      duration: 0.55,
       stagger: 0.06,
       delay: 0.12,
       ease: 'power2.out',
@@ -260,9 +398,9 @@ class AdminApp {
     ScrollTrigger.refresh();
   }
 
-  /* ------------------------------------------------------------------------ */
-  /* Events & API                                                             */
-  /* ------------------------------------------------------------------------ */
+  // ========================================================================
+  // Events & API
+  // ========================================================================
   bindEvents() {
     this.loginForm.addEventListener('submit', (e) => this.handleLogin(e));
     this.togglePasswordBtn.addEventListener('click', () => this.togglePassword());
@@ -270,11 +408,27 @@ class AdminApp {
     this.refreshButton.addEventListener('click', () => this.handleRefresh());
     document.getElementById('logout-button').addEventListener('click', () => this.handleLogout());
 
+    // QR frame click to expand
+    this.qrFrame.addEventListener('click', () => this.toggleQrExpand());
+
+    // 3D card hover effects
+    document.querySelectorAll('.panel[data-3d-card]').forEach((card) => {
+      card.addEventListener('mousemove', (e) => this.handle3DHover(e, card));
+      card.addEventListener('mouseleave', () => this.reset3DCard(card));
+    });
+
+    // Pair code card click
+    this.pairCodeCard.addEventListener('click', () => this.pairCodeCard.classList.toggle('flipped'));
+
+    // Password input with strength
+    this.passwordInput.addEventListener('input', () => this.updatePasswordStrength());
+    this.passwordInput.addEventListener('focus', () => this.passwordShell.classList.add('focused'));
+    this.passwordInput.addEventListener('blur', () => this.passwordShell.classList.remove('focused'));
+
+    // Phone input
     const phoneInput = document.getElementById('phone-number');
-    this.passwordInput.addEventListener('focus', () => this.passwordInput.parentElement.classList.add('focused'));
-    this.passwordInput.addEventListener('blur', () => this.passwordInput.parentElement.classList.remove('focused'));
-    phoneInput.addEventListener('focus', () => phoneInput.parentElement.classList.add('focused'));
-    phoneInput.addEventListener('blur', () => phoneInput.parentElement.classList.remove('focused'));
+    phoneInput.addEventListener('focus', () => this.phoneShell.classList.add('focused'));
+    phoneInput.addEventListener('blur', () => this.phoneShell.classList.remove('focused'));
   }
 
   async api(url, options = {}) {
@@ -315,10 +469,11 @@ class AdminApp {
     if (this.pollTimer) window.clearInterval(this.pollTimer);
     this.dashboard.classList.add('hidden');
     this.loginScreen.classList.remove('hidden');
+    this.loginScreen.hidden = false;
     this.loginError.textContent = message;
     this.loginError.classList.toggle('visible', Boolean(message));
     this.loginError.classList.toggle('success', success);
-    this.three.targetColor.setHex(0x2ee6d6);
+    this.three.targetColor.setHex(0x1de9d6);
     this.lenis?.resize();
     this.passwordInput.focus();
   }
@@ -326,6 +481,7 @@ class AdminApp {
   showDashboard() {
     this.authenticated = true;
     this.loginScreen.classList.add('hidden');
+    this.loginScreen.hidden = true;
     this.dashboard.classList.remove('hidden');
     this.loginError.textContent = '';
     this.loginError.classList.remove('visible', 'success');
@@ -339,6 +495,35 @@ class AdminApp {
     this.togglePasswordBtn.querySelector('.btn-text').textContent = showing ? 'SHOW' : 'HIDE';
     this.togglePasswordBtn.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
     this.togglePasswordBtn.setAttribute('aria-pressed', showing ? 'false' : 'true');
+  }
+
+  updatePasswordStrength() {
+    const value = this.passwordInput.value;
+    if (!this.strengthBar || !this.strengthText) return;
+
+    let strength = 0;
+    let label = '';
+    let color = '';
+
+    if (value.length >= 16) strength = 1;
+    if (value.length >= 24) strength = 2;
+    if (/[A-Z]/.test(value)) strength = Math.max(strength, 2);
+    if (/[0-9]/.test(value)) strength = Math.max(strength, 2);
+    if (/[^A-Za-z0-9]/.test(value)) strength = 3;
+
+    switch (strength) {
+      case 0:
+      case 1: label = 'WEAK'; color = 'var(--danger)'; break;
+      case 2: label = 'FAIR'; color = 'var(--amber)'; break;
+      case 3: label = 'STRONG'; color = 'var(--cyan)'; break;
+    }
+
+    this.strengthBar.style.setProperty('--strength-color', color);
+    this.strengthBar.querySelector('::after') || (this.strengthBar.style.width = `${(strength / 3) * 100}%`);
+    this.strengthBar.style.width = `${(strength / 3) * 100}%`;
+    this.strengthText.textContent = label;
+    this.strengthText.style.color = color;
+    this.strengthBar.parentElement.classList.add('visible');
   }
 
   formatUptime(seconds) {
@@ -369,9 +554,9 @@ class AdminApp {
 
     if (this.lastStatusKind !== kind) {
       this.lastStatusKind = kind;
-      if (kind === 'online') this.three.targetColor.setHex(0x2ee6d6);
-      else if (kind === 'error') this.three.targetColor.setHex(0xf45d75);
-      else this.three.targetColor.setHex(0x7c6cff);
+      if (kind === 'online') this.three.targetColor.setHex(0x1de9d6);
+      else if (kind === 'error') this.three.targetColor.setHex(0xff4d6a);
+      else this.three.targetColor.setHex(0x8b7cff);
     }
   }
 
@@ -398,6 +583,7 @@ class AdminApp {
     if (qrAvailable && this.qrImage.getAttribute('src') !== data.qr) {
       this.qrImage.setAttribute('src', data.qr);
       if (!prefersReducedMotion) {
+        this.qrImage.classList.add('visible');
         gsap.fromTo(this.qrImage, { opacity: 0.4, scale: 0.96 }, { opacity: 1, scale: 1, duration: 0.35, ease: 'power2.out' });
       }
     }
@@ -420,6 +606,7 @@ class AdminApp {
       if (progressBar && this.lastPairingCode !== pairing.code) {
         this.lastPairingCode = pairing.code;
         if (!prefersReducedMotion) {
+          this.pairCodeCard.classList.add('visible');
           gsap.fromTo(this.pairCodeCard, { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.35, ease: 'power2.out' });
         }
         gsap.killTweensOf(progressBar);
@@ -482,21 +669,75 @@ class AdminApp {
     this.pollTimer = window.setInterval(() => this.pollStatus(), 3000);
   }
 
+  // ========================================================================
+  // 3D Card Interactions
+  // ========================================================================
+  handle3DHover(e, card) {
+    if (prefersReducedMotion) return;
+    const rect = card.getBoundingClientRect();
+    const centerX = rect.left + rect.width / 2;
+    const centerY = rect.top + rect.height / 2;
+    const deltaX = (e.clientX - centerX) / (rect.width / 2);
+    const deltaY = (e.clientY - centerY) / (rect.height / 2);
+    const maxRotate = 8; // degrees
+    card.style.setProperty('--rotate-x', `${-deltaY * maxRotate}deg`);
+    card.style.setProperty('--rotate-y', `${deltaX * maxRotate}deg`);
+  }
+
+  reset3DCard(card) {
+    if (prefersReducedMotion) return;
+    gsap.to(card, {
+      '--rotate-x': '0deg',
+      '--rotate-y': '0deg',
+      duration: 0.5,
+      ease: 'elastic.out(1, 0.5)'
+    });
+  }
+
+  toggleQrExpand() {
+    if (this.qrImage.classList.contains('hidden')) return;
+    this.qrFrame.classList.toggle('expanded');
+    if (this.qrFrame.classList.contains('expanded')) {
+      gsap.fromTo(this.qrImage,
+        { scale: 1 },
+        { scale: 1.02, duration: 0.4, ease: 'power2.out' }
+      );
+    }
+  }
+
+  // ========================================================================
+  // Auth & Login
+  // ========================================================================
   shakeElement(el) {
     if (prefersReducedMotion || !el) return;
-    gsap.fromTo(el, { x: -6 }, { x: 0, duration: 0.35, ease: 'elastic.out(1, 0.4)' });
+    gsap.fromTo(el, { x: -8 }, { x: 0, duration: 0.4, ease: 'elastic.out(1, 0.35)' });
+  }
+
+  showAnimatedError(message) {
+    const variant = pickErrorVariant();
+    this.loginError.textContent = message || pickErrorMessage();
+    this.loginError.className = `form-message error-message visible ${variant}`;
+    this.loginError.querySelector?.('.error-text')?.remove(); // remove if exists
+    // Ensure error message structure
+    if (!this.loginError.querySelector('.error-icon')) {
+      this.loginError.innerHTML = `
+        <span class="error-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="16"></line><line x1="8" y1="12" x2="16" y2="12"></line></svg>
+        </span>
+        <span class="error-text">${this.loginError.textContent}</span>
+      `;
+    }
+    this.shakeElement(this.passwordShell);
   }
 
   async handleLogin(event) {
     event.preventDefault();
     this.loginError.textContent = '';
-    this.loginError.classList.remove('visible', 'success');
+    this.loginError.className = 'form-message error-message';
 
     if (!this.passwordInput.value || this.passwordInput.value.length < 16) {
-      this.loginError.textContent = 'Password must be at least 16 characters.';
-      this.loginError.classList.add('visible');
+      this.showAnimatedError('Password must be at least 16 characters.');
       this.passwordInput.focus();
-      this.shakeElement(this.passwordInput.parentElement);
       return;
     }
 
@@ -510,12 +751,13 @@ class AdminApp {
         body: JSON.stringify({ password: this.passwordInput.value })
       });
       this.passwordInput.value = '';
+      this.strengthBar.style.width = '0%';
+      this.strengthText.textContent = '';
+      this.strengthBar.parentElement.classList.remove('visible');
       this.showDashboard();
       this.startPolling();
     } catch (error) {
-      this.loginError.textContent = error.message;
-      this.loginError.classList.add('visible');
-      this.shakeElement(this.passwordInput.parentElement);
+      this.showAnimatedError(error.message);
     } finally {
       this.loginButton.classList.remove('loading');
       this.loginButton.disabled = false;
@@ -525,7 +767,7 @@ class AdminApp {
   async handlePair(event) {
     event.preventDefault();
     this.pairMessage.textContent = '';
-    this.pairMessage.classList.remove('visible', 'success');
+    this.pairMessage.className = 'form-message';
 
     const phoneInput = document.getElementById('phone-number');
     const phoneNumber = phoneInput.value.replace(/\D/g, '');
@@ -534,7 +776,7 @@ class AdminApp {
       this.pairMessage.textContent = 'Enter a valid phone number (8–15 digits with country code).';
       this.pairMessage.classList.add('visible');
       phoneInput.focus();
-      this.shakeElement(phoneInput.parentElement);
+      this.shakeElement(this.phoneShell);
       return;
     }
 
@@ -550,6 +792,7 @@ class AdminApp {
       document.getElementById('pair-code').textContent = result.code;
       document.getElementById('pair-code-countdown').textContent = `Expires in ${result.expiresInSeconds || 120}s`;
       this.pairCodeCard.classList.remove('hidden');
+      if (!prefersReducedMotion) this.pairCodeCard.classList.add('visible');
       this.pairMessage.textContent = `Device-link notification sent to +${result.phoneNumber || phoneNumber}.`;
       this.pairMessage.classList.add('visible', 'success');
       this.timers.pairing = Number(result.expiresInSeconds) || 120;
