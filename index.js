@@ -5,10 +5,6 @@ process.env.PUPPETEER_SKIP_DOWNLOAD = 'true';
 process.env.PUPPETEER_SKIP_CHROMIUM_DOWNLOAD = 'true';
 process.env.PUPPETEER_CACHE_DIR = process.env.PUPPETEER_CACHE_DIR || '/tmp/puppeteer_cache_disabled';
 
-// Patch the pinned Baileys build with the companion_reg_refresh fix (upstream
-// PR WhiskeySockets/Baileys#2765) BEFORE the library is loaded.
-require('./scripts/patch-baileys').applyBaileysPatch({ silent: true });
-
 const { initializeTempSystem } = require('./utils/tempManager');
 const { startCleanup } = require('./utils/cleanup');
 initializeTempSystem();
@@ -81,6 +77,7 @@ const pino = require('pino');
 const {
   default: makeWASocket,
   useMultiFileAuthState,
+  makeCacheableSignalKeyStore,
   DisconnectReason,
   Browsers,
   fetchLatestBaileysVersion,
@@ -94,6 +91,8 @@ const handler = require('./handler');
 const database = require('./database');
 const sessionManager = require('./utils/sessionManager');
 const store = require('./utils/messageStore');
+const groupstats = require('./utils/groupstats');
+const groupConversation = require('./utils/groupConversation');
 const { stopCleanup, cleanupOldFiles } = require('./utils/cleanup');
 const {
   SETUP_SESSION_TTL_MS,
@@ -183,6 +182,14 @@ function isSocketOpen(sock) {
 }
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const isSystemJid = (jid) => {
+  if (!jid) return true;
+  return jid.includes('@broadcast') ||
+    jid.includes('status.broadcast') ||
+    jid.includes('@newsletter') ||
+    jid.includes('@newsletter.');
+};
 
 
 const normalizePhoneNumber = (value) => {
@@ -673,6 +680,16 @@ function prepareAuthFiles() {
   if (authMethod === 'none' || authMethod === 'qr') authMethod = 'session-file';
 }
 
+let persistSessionTimer = null;
+function schedulePersistSession() {
+  if (persistSessionTimer) return;
+  persistSessionTimer = setTimeout(() => {
+    persistSessionTimer = null;
+    persistSession('update');
+  }, 15000);
+  if (typeof persistSessionTimer.unref === 'function') persistSessionTimer.unref();
+}
+
 /** Export creds into a session id and persist it without printing the credential. */
 function persistSession(context = 'update') {
   try {
@@ -1088,22 +1105,23 @@ async function startBot(reason = 'startup') {
       version = undefined;
     }
 
-        const sock = makeWASocket({
+    const sockLogger = createSuppressedLogger('silent');
+    const cachedKeys = typeof makeCacheableSignalKeyStore === 'function'
+      ? makeCacheableSignalKeyStore(state.keys, sockLogger)
+      : state.keys;
+
+    const sock = makeWASocket({
       version,
-      logger: createSuppressedLogger('silent'),
-      // The QR is rendered from the connection.update handler below; the legacy
-      // `printQRInTerminal` option is deprecated in Baileys 7 and must not be set.
-      //
-      // Baileys builds the pairing payload from this tuple: `companion_platform_id`
-      // is derived from the browser name (Chrome -> 1) and `companion_platform_display`
-      // is `${browser[1]} (${browser[0]})` (see Socket/messages-recv.js). macOS('Chrome')
-      // mirrors a real WhatsApp Web client on a Mac (Baileys' own default), so the
-      // fingerprint WhatsApp validates during a pairing-code link matches; the old
-      // Browsers.ubuntu() advertised "Chrome (Ubuntu)" instead.
+      logger: sockLogger,
       browser: process.env.BROWSER_TYPE === 'ubuntu' ? Browsers.ubuntu('Chrome') : Browsers.macOS('Chrome'),
-      auth: state,
+      auth: {
+        creds: state.creds,
+        keys: cachedKeys
+      },
       syncFullHistory: false,
       downloadHistory: false,
+      shouldSyncHistoryMessage: () => false,
+      shouldIgnoreJid: (jid) => isSystemJid(jid),
       markOnlineOnConnect: false,
       // --- Latency / reliability optimizations ---
       connectTimeoutMs: 30000,          // faster failover on initial connect
@@ -1113,7 +1131,8 @@ async function startBot(reason = 'startup') {
       qrTimeout: 45000,                 // shorter QR validity (reconnects faster)
       // Connection resilience
       maxMsgRetryCount: 3,              // retry failed message sends
-      fireInitQueries: true,            // pre-fetch contacts/chats on connect
+      fireInitQueries: false,           // avoid startup IQ burst; commands fetch privacy/blocklist on demand
+      cachedGroupMetadata: async (jid) => handler.getCachedGroupMetadataSync(jid),
       // Message fetch: use in-memory store for instant retries (view-once, etc.)
       getMessage: async (key) => (await store.loadMessage(key.remoteJid, key.id))?.message
     });
@@ -1343,6 +1362,13 @@ async function startBot(reason = 'startup') {
       }
     });
 
+    sock.ev.on('groups.update', (updates) => {
+      if (!isCurrent() || !Array.isArray(updates)) return;
+      for (const update of updates) {
+        if (update?.id) handler.invalidateGroupMetadata(update.id);
+      }
+    });
+
     // Credentials update handler - keeps the session id fresh after every write
     sock.ev.on('creds.update', async () => {
       if (!isCurrent()) return;
@@ -1352,18 +1378,9 @@ async function startBot(reason = 'startup') {
         console.error('[creds] save failed:', error?.message || error);
       }
       if (config.sessionAutoSave) {
-        try { persistSession('update'); } catch (error) { /* already logged */ }
+        schedulePersistSession();
       }
     });
-
-  // System JID filter - checks if JID is from broadcast/status/newsletter
-  const isSystemJid = (jid) => {
-    if (!jid) return true;
-    return jid.includes('@broadcast') ||
-      jid.includes('status.broadcast') ||
-      jid.includes('@newsletter') ||
-      jid.includes('@newsletter.');
-  };
 
   // Messages handler - Process only new messages
   sock.ev.on('messages.upsert', ({ messages, type }) => {
@@ -1418,26 +1435,32 @@ async function startBot(reason = 'startup') {
         }
       });
 
-      // Do other operations in background (non-blocking)
-      setImmediate(async () => {
-        if (config.autoRead && from.endsWith('@g.us')) {
-          try {
-            await sock.readMessages([msg.key]);
-          } catch (e) {
-            // Silently handle
-          }
-        }
-        if (from.endsWith('@g.us')) {
-          try {
-            const groupMetadata = await handler.getGroupMetadata(sock, msg.key.remoteJid);
-            if (groupMetadata) {
-              await handler.handleAntilink(sock, msg, groupMetadata);
+      // Do other group operations in background only when actually enabled
+      if (from.endsWith('@g.us')) {
+        const needsAutoRead = Boolean(config.autoRead);
+        const needsAntilink = !msg.key.fromMe && Boolean(database.getGroupSettings(from).antilink);
+        if (needsAutoRead || needsAntilink) {
+          setImmediate(async () => {
+            if (needsAutoRead) {
+              try {
+                await sock.readMessages([msg.key]);
+              } catch (e) {
+                // Silently handle
+              }
             }
-          } catch (error) {
-            // Silently handle
-          }
+            if (needsAntilink) {
+              try {
+                const groupMetadata = await handler.getGroupMetadata(sock, msg.key.remoteJid);
+                if (groupMetadata) {
+                  await handler.handleAntilink(sock, msg, groupMetadata);
+                }
+              } catch (error) {
+                // Silently handle
+              }
+            }
+          });
         }
-      });
+      }
     }
   });
 
@@ -1579,6 +1602,9 @@ async function gracefulShutdown(signal) {
   }
 
   try { database.flushAll(); } catch (error) { /* ignore */ }
+  try { groupstats.flush(); } catch (error) { /* ignore */ }
+  try { groupConversation.flush(); } catch (error) { /* ignore */ }
+  try { store.flushViewOnceCache(); } catch (error) { /* ignore */ }
   console.log('👋 Shutdown complete.');
   process.exit(0);
 }
@@ -1590,6 +1616,9 @@ process.on('SIGUSR2', () => { gracefulShutdown('SIGUSR2'); });
 // Last-resort flush so a redeploy never loses pending database writes
 process.on('exit', () => {
   try { database.flushAll(); } catch (error) { /* ignore */ }
+  try { groupstats.flush(); } catch (error) { /* ignore */ }
+  try { groupConversation.flush(); } catch (error) { /* ignore */ }
+  try { store.flushViewOnceCache(); } catch (error) { /* ignore */ }
 });
 
 // Export store + connection stats for use in commands

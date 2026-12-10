@@ -16,18 +16,24 @@ const REPEAT_COOLDOWN_MS = 60 * 60 * 1000;
 const DEFAULT_MESSAGE =
   'This Poltergeist is currently offline. Please try again later.';
 
+let cachedState = null;
+
 function loadState() {
+  if (cachedState) return cachedState;
   try {
     if (fs.existsSync(AFK_FILE)) {
-      return JSON.parse(fs.readFileSync(AFK_FILE, 'utf8'));
+      cachedState = JSON.parse(fs.readFileSync(AFK_FILE, 'utf8'));
+      return cachedState;
     }
   } catch (e) {
     console.error('[afk] load error:', e.message);
   }
-  return { enabled: false, enabledGroups: false, enabledDMs: false, voice: false, message: DEFAULT_MESSAGE };
+  cachedState = { enabled: false, enabledGroups: false, enabledDMs: false, voice: false, message: DEFAULT_MESSAGE };
+  return cachedState;
 }
 
 function saveState(state) {
+  cachedState = state;
   try {
     if (!fs.existsSync(DB_PATH)) {
       fs.mkdirSync(DB_PATH, { recursive: true });

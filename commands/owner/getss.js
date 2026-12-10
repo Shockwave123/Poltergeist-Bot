@@ -101,10 +101,27 @@ module.exports = {
       // Determine download type
       const downloadType = mtype === 'imageMessage' ? 'image' : mtype === 'videoMessage' ? 'video' : mtype === 'audioMessage' ? 'audio' : 'document';
 
-      // If the media is wrapped (e.g., groupStatusMessageV2.message.imageMessage), adjust pointer
+      // If the media is wrapped (e.g., groupStatusMessageV2.message.imageMessage), adjust pointer.
+      // downloadContentFromMessage expects raw media content: { mediaKey, directPath?, url? }.
       let mediaObject = actualMsg[mtype] || actualMsg;
-      if (actualMsg[mtype] && (actualMsg[mtype].message || actualMsg[mtype].mimetype)) {
-        mediaObject = actualMsg[mtype];
+      if (actualMsg[mtype] && typeof actualMsg[mtype] === 'object') {
+        const inner = actualMsg[mtype];
+        // Unwrap single-key media wrappers like { imageMessage: {...} } or { message: {...}, mimetype: ... }
+        const mediaKeys = ['imageMessage','videoMessage','documentMessage','audioMessage','stickerMessage'];
+        if (mediaKeys.some(k => inner[k] && typeof inner[k] === 'object')) {
+          mediaObject = inner;
+        } else if (inner.message && typeof inner.message === 'object' && mediaKeys.some(k => inner.message[k])) {
+          mediaObject = inner.message;
+        } else {
+          mediaObject = inner;
+        }
+      }
+
+      // Validate mediaObject has downloadable media fields
+      if (!mediaObject || typeof mediaObject !== 'object' || (!mediaObject.mediaKey && !mediaObject.url && !mediaObject.directPath)) {
+        return await sock.sendMessage(chatId, {
+          text: '❌ The replied status has no downloadable media. Try replying to a media status instead.'
+        }, { quoted: msg });
       }
 
       // Download media

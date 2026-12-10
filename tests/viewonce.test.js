@@ -1,4 +1,10 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const viewOnceCachePath = path.join(__dirname, '..', 'database', `viewonce-test-${process.pid}.json`);
+process.env.VIEWONCE_CACHE_FILE = viewOnceCachePath;
+
 const viewOnce = require('../commands/general/viewonce');
 const messageStore = require('../utils/messageStore');
 
@@ -154,6 +160,16 @@ async function testQuotedTargetPrefersCachedOriginal() {
     { messageType: 'imageMessage', message: image }
   );
 
+  // Empty/ciphertext upserts must never overwrite a valid cached view-once message
+  messageStore.add({
+    key: { remoteJid: 'chat@g.us', id: 'quoted-id' },
+    message: undefined
+  });
+  assert.equal(
+    await viewOnce.getQuotedTargetMessage('chat@g.us', contextInfo),
+    cachedMessage
+  );
+
   // Survives per-chat eviction in busy groups via dedicated viewOnceMessages cache
   for (let i = 0; i < messageStore.maxPerChat + 10; i += 1) {
     messageStore.add({
@@ -172,6 +188,50 @@ async function testQuotedTargetPrefersCachedOriginal() {
   assert.equal(fallback.key.id, 'quoted-id');
   assert.equal(fallback.key.participant, 'sender@s.whatsapp.net');
   assert.equal(fallback.message, contextInfo.quotedMessage);
+}
+
+async function testMessagesUpdateRetryAndDiskPersistence() {
+  const listeners = new Map();
+  messageStore.bind({ on: (event, cb) => listeners.set(event, cb) });
+
+  messageStore.messages.clear();
+  messageStore.viewOnceMessages.clear();
+
+  // Simulate initial ciphertext stub followed by retry-decrypted messages.update
+  const retryKey = { remoteJid: 'retry-chat@s.whatsapp.net', id: 'retry-vo-id' };
+  listeners.get('messages.upsert')({ messages: [{ key: retryKey }] });
+  listeners.get('messages.update')([
+    {
+      key: retryKey,
+      update: {
+        message: {
+          viewOnceMessageV2: {
+            message: image
+          }
+        }
+      }
+    }
+  ]);
+
+  const recovered = await viewOnce.getQuotedTargetMessage('retry-chat@s.whatsapp.net', {
+    stanzaId: 'retry-vo-id'
+  });
+  assert.ok(recovered?.message?.viewOnceMessageV2);
+
+  // Persist to disk and verify Buffer mediaKey survives reload
+  messageStore.flushViewOnceCache();
+  assert.ok(fs.existsSync(viewOnceCachePath));
+  messageStore.messages.clear();
+  messageStore.viewOnceMessages.clear();
+
+  delete require.cache[require.resolve('../utils/messageStore')];
+  const reloadedStore = require('../utils/messageStore');
+  const persisted = await reloadedStore.loadMessage('retry-chat@s.whatsapp.net', 'retry-vo-id');
+  assert.ok(Buffer.isBuffer(persisted.message.viewOnceMessageV2.message.imageMessage.mediaKey));
+  assert.equal(
+    persisted.message.viewOnceMessageV2.message.imageMessage.mediaKey.toString(),
+    'media-key'
+  );
 }
 
 async function testCachedQuotedTargetWithoutEmbeddedQuote() {
@@ -212,13 +272,22 @@ async function testCachedQuotedTargetWithoutEmbeddedQuote() {
   assert.equal(sent[0][1].text, '❌ This is not a view-once message!');
 }
 
-Promise.all([
-  testDownloadUsesReuploadCallbackAndLogger(),
-  testQuotedTargetPrefersCachedOriginal(),
-  testCachedQuotedTargetWithoutEmbeddedQuote()
-])
-  .then(() => console.log('View-once parsing, cached-message recovery, and alias tests passed.'))
-  .catch((error) => {
+async function runAll() {
+  try {
+    await testDownloadUsesReuploadCallbackAndLogger();
+    await testQuotedTargetPrefersCachedOriginal();
+    await testMessagesUpdateRetryAndDiskPersistence();
+    await testCachedQuotedTargetWithoutEmbeddedQuote();
+    console.log('View-once parsing, cached-message recovery, and alias tests passed.');
+  } catch (error) {
     console.error(error);
     process.exitCode = 1;
-  });
+  } finally {
+    messageStore.messages.clear();
+    messageStore.viewOnceMessages.clear();
+    fs.rmSync(viewOnceCachePath, { force: true });
+    delete process.env.VIEWONCE_CACHE_FILE;
+  }
+}
+
+runAll();

@@ -16,16 +16,22 @@ const { writeExifImg } = require('./utils/exif');
 const { sendVoiceNote } = require('./utils/voiceNote');
 const autoChat = require('./utils/autoChat');
 const { addMessage: addGroupConversationMessage } = require('./utils/groupConversation');
+const { handleGameInput } = require('./utils/funGames');
+const afk = require('./utils/afk');
 
 // Group metadata cache to prevent rate limiting
 const groupMetadataCache = new Map();
-const CACHE_TTL = 60000; // 1 minute cache
+const inFlightMetadata = new Map();
+const ownerCache = new Map();
+const CACHE_TTL = 5 * 60 * 1000; // 5 minute cache (invalidated on group updates)
 const GROUP_CACHE_MAX = 200; // max entries before we evict oldest
 
 // Periodically wipe the cache to prevent unbounded RAM growth
-setInterval(() => {
+const cacheCleanupTimer = setInterval(() => {
   groupMetadataCache.clear();
+  ownerCache.clear();
 }, 30 * 60 * 1000); // every 30 minutes
+if (typeof cacheCleanupTimer.unref === 'function') cacheCleanupTimer.unref();
 
 // Load all commands
 const commands = loadCommands();
@@ -71,69 +77,80 @@ const getMessageContent = (msg) => {
   return m;
 };
 
-// Cached group metadata getter with rate limit handling (for non-admin checks)
+// Synchronous cache lookup for Baileys' cachedGroupMetadata socket option
+const getCachedGroupMetadataSync = (groupId) => {
+  if (!groupId || !groupId.endsWith('@g.us')) return undefined;
+  const cached = groupMetadataCache.get(groupId);
+  if (cached && cached.data && Date.now() - cached.timestamp < CACHE_TTL) {
+    return cached.data;
+  }
+  return undefined;
+};
+
+const invalidateGroupMetadata = (groupId) => {
+  if (groupId) groupMetadataCache.delete(groupId);
+};
+
+// Cached group metadata getter with rate limit handling & in-flight deduplication
 const getCachedGroupMetadata = async (sock, groupId) => {
   try {
     // Validate group JID before attempting to fetch
     if (!groupId || !groupId.endsWith('@g.us')) {
       return null;
     }
-    
+
     // Check cache first
     const cached = groupMetadataCache.get(groupId);
     if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
       return cached.data; // Return cached data (even if null for forbidden groups)
     }
-    
-    // Fetch from API
-    const metadata = await sock.groupMetadata(groupId);
-    
-    // Evict oldest entry if cache is full
-    if (groupMetadataCache.size >= GROUP_CACHE_MAX) {
-      const oldestKey = groupMetadataCache.keys().next().value;
-      groupMetadataCache.delete(oldestKey);
+
+    // Deduplicate concurrent metadata requests for the same group
+    if (inFlightMetadata.has(groupId)) {
+      return await inFlightMetadata.get(groupId);
     }
 
-    // Cache it
-    groupMetadataCache.set(groupId, {
-      data: metadata,
-      timestamp: Date.now()
-    });
-    
-    return metadata;
-  } catch (error) {
-    // Handle forbidden (403) errors - cache null to prevent retry storms
-    if (error.message && (
-      error.message.includes('forbidden') || 
-      error.message.includes('403') ||
-      error.statusCode === 403 ||
-      error.output?.statusCode === 403 ||
-      error.data === 403
-    )) {
-      // Cache null for forbidden groups to prevent repeated attempts
-      groupMetadataCache.set(groupId, {
-        data: null,
-        timestamp: Date.now()
-      });
-      return null; // Silently return null for forbidden groups
-    }
-    
-    // Handle rate limit errors
-    if (error.message && error.message.includes('rate-overlimit')) {
-      const cached = groupMetadataCache.get(groupId);
-      if (cached) {
-        return cached.data;
+    const fetchPromise = (async () => {
+      try {
+        const metadata = await sock.groupMetadata(groupId);
+
+        if (groupMetadataCache.size >= GROUP_CACHE_MAX) {
+          const oldestKey = groupMetadataCache.keys().next().value;
+          groupMetadataCache.delete(oldestKey);
+        }
+
+        groupMetadataCache.set(groupId, {
+          data: metadata,
+          timestamp: Date.now()
+        });
+
+        return metadata;
+      } catch (error) {
+        if (error.message && (
+          error.message.includes('forbidden') ||
+          error.message.includes('403') ||
+          error.statusCode === 403 ||
+          error.output?.statusCode === 403 ||
+          error.data === 403
+        )) {
+          groupMetadataCache.set(groupId, {
+            data: null,
+            timestamp: Date.now()
+          });
+          return null;
+        }
+
+        const staleCached = groupMetadataCache.get(groupId);
+        if (staleCached) return staleCached.data;
+        return null;
+      } finally {
+        inFlightMetadata.delete(groupId);
       }
-      return null;
-    }
-    
-    // For other errors, try cached data as fallback
-    const cached = groupMetadataCache.get(groupId);
-    if (cached) {
-      return cached.data;
-    }
-    
-    // Return null instead of throwing to prevent crashes
+    })();
+
+    inFlightMetadata.set(groupId, fetchPromise);
+    return await fetchPromise;
+  } catch (error) {
     return null;
   }
 };
@@ -141,18 +158,20 @@ const getCachedGroupMetadata = async (sock, groupId) => {
 // Live group metadata getter (always fresh, no cache) - for admin checks
 const getLiveGroupMetadata = async (sock, groupId) => {
   try {
-    // Always fetch fresh metadata, bypass cache
     const metadata = await sock.groupMetadata(groupId);
-    
-    // Update cache for other features (antilink, welcome, etc.)
+
+    if (groupMetadataCache.size >= GROUP_CACHE_MAX && !groupMetadataCache.has(groupId)) {
+      const oldestKey = groupMetadataCache.keys().next().value;
+      groupMetadataCache.delete(oldestKey);
+    }
+
     groupMetadataCache.set(groupId, {
       data: metadata,
       timestamp: Date.now()
     });
-    
+
     return metadata;
   } catch (error) {
-    // On error, try cached data as fallback
     const cached = groupMetadataCache.get(groupId);
     if (cached) {
       return cached.data;
@@ -167,17 +186,22 @@ const getGroupMetadata = getCachedGroupMetadata;
 // Helper functions
 const isOwner = (sender) => {
   if (!sender) return false;
-  
-  // Normalize sender JID to handle LID
+  if (ownerCache.has(sender)) return ownerCache.get(sender);
+
   const normalizedSender = normalizeJidWithLid(sender);
   const senderNumber = normalizeJid(normalizedSender);
-  
-  // Check against owner numbers
-  return config.ownerNumber.some(owner => {
+
+  const result = config.ownerNumber.some(owner => {
     const normalizedOwner = normalizeJidWithLid(owner.includes('@') ? owner : `${owner}@s.whatsapp.net`);
     const ownerNumber = normalizeJid(normalizedOwner);
     return ownerNumber === senderNumber;
   });
+
+  if (ownerCache.size >= 500) {
+    ownerCache.delete(ownerCache.keys().next().value);
+  }
+  ownerCache.set(sender, result);
+  return result;
 };
 
 const isMod = (sender) => {
@@ -342,63 +366,40 @@ const findParticipant = (participants = [], userIds) => {
   }) || null;
 };
 
-const isAdmin = async (sock, participant, groupId, groupMetadata = null) => {
-  if (!participant) return false;
-  
-  // Early return for non-group JIDs (DMs) - prevents slow sock.groupMetadata() call
-  if (!groupId || !groupId.endsWith('@g.us')) {
-    return false;
-  }
-  
-  // Always fetch live metadata for admin checks
-  let liveMetadata = groupMetadata;
-  if (!liveMetadata || !liveMetadata.participants) {
-    if (groupId) {
-      liveMetadata = await getLiveGroupMetadata(sock, groupId);
-    } else {
-      return false;
-    }
-  }
-  
-  if (!liveMetadata || !liveMetadata.participants) return false;
-  
-  // Use findParticipant to handle LID matching
-  const foundParticipant = findParticipant(liveMetadata.participants, participant);
+const isAdminFromMetadata = (metadata, participant) => {
+  if (!participant || !metadata?.participants) return false;
+  const foundParticipant = findParticipant(metadata.participants, participant);
   if (!foundParticipant) return false;
-  
   return foundParticipant.admin === 'admin' || foundParticipant.admin === 'superadmin';
 };
 
-const isBotAdmin = async (sock, groupId, groupMetadata = null) => {
-  if (!sock.user || !groupId) return false;
-  
-  // Early return for non-group JIDs (DMs) - prevents slow sock.groupMetadata() call
-  if (!groupId.endsWith('@g.us')) {
-    return false;
+const isBotAdminFromMetadata = (metadata, sock) => {
+  if (!sock?.user?.id || !metadata?.participants) return false;
+  const botJids = sock.user.lid ? [sock.user.id, sock.user.lid] : [sock.user.id];
+  const participant = findParticipant(metadata.participants, botJids);
+  if (!participant) return false;
+  return participant.admin === 'admin' || participant.admin === 'superadmin';
+};
+
+const isAdmin = async (sock, participant, groupId, groupMetadata = null) => {
+  if (!participant || !groupId || !groupId.endsWith('@g.us')) return false;
+
+  let metadata = groupMetadata;
+  if (!metadata || !metadata.participants) {
+    metadata = await getLiveGroupMetadata(sock, groupId);
   }
-  
+  return isAdminFromMetadata(metadata, participant);
+};
+
+const isBotAdmin = async (sock, groupId, groupMetadata = null) => {
+  if (!sock?.user?.id || !groupId || !groupId.endsWith('@g.us')) return false;
+
   try {
-    // Get bot's JID - Baileys stores it in sock.user.id
-    const botId = sock.user.id;
-    const botLid = sock.user.lid;
-    
-    if (!botId) return false;
-    
-    // Prepare bot JIDs to check - findParticipant will normalize them via buildComparableIds
-    const botJids = [botId];
-    if (botLid) {
-      botJids.push(botLid);
+    let metadata = groupMetadata;
+    if (!metadata || !metadata.participants) {
+      metadata = await getLiveGroupMetadata(sock, groupId);
     }
-    
-    // ALWAYS fetch live metadata for bot admin checks (never use cached)
-    const liveMetadata = await getLiveGroupMetadata(sock, groupId);
-    
-    if (!liveMetadata || !liveMetadata.participants) return false;
-    
-    const participant = findParticipant(liveMetadata.participants, botJids);
-    if (!participant) return false;
-    
-    return participant.admin === 'admin' || participant.admin === 'superadmin';
+    return isBotAdminFromMetadata(metadata, sock);
   } catch (error) {
     return false;
   }
@@ -438,67 +439,113 @@ const handleMessage = async (sock, msg) => {
       return; // Silently ignore system messages
     }
     
-    // Auto-React System
-    try {
-      if (config.autoReact && msg.message && !msg.key.fromMe) {
-        const content = msg.message.ephemeralMessage?.message || msg.message;
+    // Auto-React System (non-blocking so command replies never stall behind a reaction)
+    if (config.autoReact && msg.message && !msg.key.fromMe) {
+      try {
+        const reactContent = msg.message.ephemeralMessage?.message || msg.message;
         const text =
-          content.conversation ||
-          content.extendedTextMessage?.text ||
+          reactContent.conversation ||
+          reactContent.extendedTextMessage?.text ||
           '';
 
-        const jid = msg.key.remoteJid;
         const emojis = ['❤️','🔥','👌','💀','😁','✨','👍','🤨','😎','😂','🤝','💫'];
-        
         const mode = config.autoReactMode || 'bot';
 
         if (mode === 'bot') {
           const prefixList = ['.', '/', '#'];
           if (prefixList.includes(text?.trim()[0])) {
-            await sock.sendMessage(jid, {
+            sock.sendMessage(from, {
               react: { text: '⏳', key: msg.key }
-            });
+            }).catch(() => {});
           }
-        }
-
-        if (mode === 'all') {
+        } else if (mode === 'all') {
           const rand = emojis[Math.floor(Math.random() * emojis.length)];
-          await sock.sendMessage(jid, {
+          sock.sendMessage(from, {
             react: { text: rand, key: msg.key }
-          });
+          }).catch(() => {});
         }
+      } catch (e) {
+        console.error('[AutoReact Error]', e.message);
       }
-    } catch (e) {
-      console.error('[AutoReact Error]', e.message);
     }
     
     // Unwrap containers first
     const content = getMessageContent(msg);
-    // Note: We don't return early if content is null because forwarded status messages might not have content
     
     // Still check for actual message content for regular processing
     let actualMessageTypes = [];
     if (content) {
       const allKeys = Object.keys(content);
-      // Filter out protocol/system messages and find actual message content
       const protocolMessages = ['protocolMessage', 'senderKeyDistributionMessage', 'messageContextInfo'];
       actualMessageTypes = allKeys.filter(key => !protocolMessages.includes(key));
     }
     
-    // We'll check for empty content later after we've processed group messages
-    
-    // Use the first actual message type (conversation, extendedTextMessage, etc.)
-    const messageType = actualMessageTypes[0];
-    
-    // from already defined above in DM block check
     const sender = msg.key.fromMe ? sock.user.id.split(':')[0] + '@s.whatsapp.net' : msg.key.participant || msg.key.remoteJid;
-    const isGroup = from.endsWith('@g.us'); // Should always be true now due to DM block above
-    
-    // Fetch group metadata immediately if it's a group
-    const groupMetadata = isGroup ? await getGroupMetadata(sock, from) : null;
+    const isGroup = from.endsWith('@g.us');
+
+    // Extract text body up front (0ms) so commands can fast-path past non-command logic
+    let body = '';
+    if (content) {
+      if (content.conversation) {
+        body = content.conversation;
+      } else if (content.extendedTextMessage) {
+        body = content.extendedTextMessage.text || '';
+      } else if (content.imageMessage) {
+        body = content.imageMessage.caption || '';
+      } else if (content.videoMessage) {
+        body = content.videoMessage.caption || '';
+      } else if (content.documentMessage) {
+        body = content.documentMessage.caption || '';
+      }
+    }
+    body = (body || '').trim();
+
+    const isCommand = body.startsWith(config.prefix);
+    let args = [];
+    let commandName = '';
+    let command = null;
+    if (isCommand) {
+      args = body.slice(config.prefix.length).trim().split(/\s+/);
+      commandName = (args.shift() || '').toLowerCase();
+      command = commands.get(commandName) || null;
+    }
+
+    const groupSettings = isGroup ? database.getGroupSettings(from) : null;
+    const needsModerationMeta = Boolean(
+      isGroup &&
+      !msg.key.fromMe &&
+      groupSettings &&
+      (groupSettings.antigroupstatus ||
+        groupSettings.antisticker ||
+        groupSettings.antiall ||
+        groupSettings.antitag ||
+        groupSettings.antibadword ||
+        groupSettings.antigroupmention)
+    );
+    const needsCommandMeta = Boolean(
+      isGroup &&
+      command &&
+      (command.adminOnly ||
+        command.botAdminNeeded ||
+        command.groupOnly ||
+        command.folder === 'admin' ||
+        command.folder === 'fun' ||
+        command.name === 'groupinfo' ||
+        command.name === 'sudo')
+    );
+
+    let groupMetadata = isGroup ? (getCachedGroupMetadataSync(from) || null) : null;
+    if (isGroup && !groupMetadata) {
+      if (needsModerationMeta || needsCommandMeta || !isCommand) {
+        groupMetadata = await getGroupMetadata(sock, from);
+      } else {
+        // Warm cache in background so sock.sendMessage avoids a synchronous groupMetadata query
+        void getCachedGroupMetadata(sock, from);
+      }
+    }
 
     // Anti-group status (block group status posts)
-    if (isGroup && !msg.key.fromMe) {
+    if (isGroup && !msg.key.fromMe && groupSettings.antigroupstatus) {
       try {
         const blocked = await handleAntigroupstatus(sock, msg, groupMetadata, content);
         if (blocked) return;
@@ -508,7 +555,7 @@ const handleMessage = async (sock, msg) => {
     }
 
     // Anti-sticker (block stickers from non-admins)
-    if (isGroup && !msg.key.fromMe) {
+    if (isGroup && !msg.key.fromMe && groupSettings.antisticker) {
       try {
         const blocked = await handleAntisticker(sock, msg, groupMetadata, content);
         if (blocked) return;
@@ -517,17 +564,16 @@ const handleMessage = async (sock, msg) => {
       }
     }
     
-    // Track group message statistics
+    // Track group message statistics (cached in memory, debounced write)
     if (isGroup) {
       const ctx = content?.extendedTextMessage?.contextInfo;
       addMessage(from, sender, {
         mentions: ctx?.mentionedJid || [],
         sticker: !!(content?.stickerMessage || msg.message?.stickerMessage),
       });
-
     }
     
-    // Return early for non-group messages with no recognizable content
+    // Return early for messages with no recognizable content
     if (!content || actualMessageTypes.length === 0) return;
     
     // 🔹 Button response should also check unwrapped content
@@ -594,29 +640,12 @@ const handleMessage = async (sock, msg) => {
       }
     }
     
-    // Get message body from unwrapped content
-    let body = '';
-    if (content.conversation) {
-      body = content.conversation;
-    } else if (content.extendedTextMessage) {
-      body = content.extendedTextMessage.text || '';
-    } else if (content.imageMessage) {
-      body = content.imageMessage.caption || '';
-    } else if (content.videoMessage) {
-      body = content.videoMessage.caption || '';
-    } else if (content.documentMessage) {
-      body = content.documentMessage.caption || '';
-    }
-    
-    body = (body || '').trim();
-
-    if (isGroup && !msg.key.fromMe && body && !body.startsWith(config.prefix)) {
+    if (isGroup && !msg.key.fromMe && body && !isCommand) {
       addGroupConversationMessage(from, sender, body);
     }
     
     // Check antiall protection (owner only feature)
     if (isGroup) {
-      const groupSettings = database.getGroupSettings(from);
       if (groupSettings.antiall) {
         const senderIsAdmin = await isAdmin(sock, sender, from, groupMetadata);
         const senderIsOwner = isOwner(sender);
@@ -724,7 +753,7 @@ const handleMessage = async (sock, msg) => {
     }
     
     // Anti-group mention protection
-    if (isGroup) {
+    if (isGroup && !msg.key.fromMe && groupSettings.antigroupmention) {
       try {
         await handleAntigroupmention(sock, msg, groupMetadata);
       } catch (error) {
@@ -733,228 +762,202 @@ const handleMessage = async (sock, msg) => {
     }
     
     // AutoSticker feature - convert images/videos to stickers automatically
-    if (isGroup) { // Process all messages in groups (including bot's own messages)
-      const groupSettings = database.getGroupSettings(from);
-      if (groupSettings.autosticker) {
-        const mediaMessage = content?.imageMessage || content?.videoMessage;
-        
-        // Only process if it's an image or video (not documents)
-        if (mediaMessage) {
-          // Skip if message has a command prefix (let command handle it)
-          if (!body.startsWith(config.prefix)) {
-            try {
-              // Import sticker command logic
-              const stickerCmd = commands.get('sticker');
-              if (stickerCmd) {
-                // Execute sticker conversion silently
-                await stickerCmd.execute(sock, msg, [], {
-                  from,
-                  sender,
-                  isGroup,
-                  groupMetadata,
-                  isOwner: isOwner(sender),
-                  isAdmin: await isAdmin(sock, sender, from, groupMetadata),
-                  isBotAdmin: await isBotAdmin(sock, from, groupMetadata),
-                  isMod: isMod(sender),
-                  reply: (text) => sock.sendMessage(from, { text }, { quoted: msg }),
-                  react: (emoji) => sock.sendMessage(from, { react: { text: emoji, key: msg.key } })
-                });
-                return; // Don't process as command after auto-converting
-              }
-            } catch (error) {
-              console.error('[AutoSticker Error]:', error);
-              // Continue to normal processing if autosticker fails
-            }
+    if (isGroup && groupSettings.autosticker && !isCommand) {
+      const mediaMessage = content?.imageMessage || content?.videoMessage;
+      if (mediaMessage) {
+        try {
+          const stickerCmd = commands.get('sticker');
+          if (stickerCmd) {
+            await stickerCmd.execute(sock, msg, [], {
+              from,
+              sender,
+              isGroup,
+              groupMetadata,
+              isOwner: isOwner(sender),
+              isAdmin: isAdminFromMetadata(groupMetadata, sender),
+              isBotAdmin: isBotAdminFromMetadata(groupMetadata, sock),
+              isMod: isMod(sender),
+              reply: (text) => sock.sendMessage(from, { text }, { quoted: msg }),
+              react: (emoji) => sock.sendMessage(from, { react: { text: emoji, key: msg.key } })
+            });
+            return;
+          }
+        } catch (error) {
+          console.error('[AutoSticker Error]:', error);
+        }
+      }
+    }
+
+    // Non-command interactive handlers (only run when the message is NOT a prefix command)
+    if (!isCommand) {
+      // Check for active bomb games
+      try {
+        const bombModule = commands.get('bomb');
+        if (bombModule?.gameState?.has(sender) && bombModule.execute) {
+          await bombModule.execute(sock, msg, [], {
+            from,
+            sender,
+            isGroup,
+            groupMetadata,
+            isOwner: isOwner(sender),
+            isAdmin: isGroup ? isAdminFromMetadata(groupMetadata, sender) : false,
+            isBotAdmin: isGroup ? isBotAdminFromMetadata(groupMetadata, sock) : false,
+            isMod: isMod(sender),
+            reply: (text) => sock.sendMessage(from, { text }, { quoted: msg }),
+            react: (emoji) => sock.sendMessage(from, { react: { text: emoji, key: msg.key } })
+          });
+          return;
+        }
+      } catch (e) {
+        // Silently ignore if bomb command doesn't exist or has errors
+      }
+
+      // Check for active tictactoe games
+      try {
+        const tictactoeModule = commands.get('tictactoe');
+        if (tictactoeModule?.handleTicTacToeMove) {
+          const isInGame = Object.values(tictactoeModule.games || {}).some(room =>
+            room.id.startsWith('tictactoe') &&
+            [room.game.playerX, room.game.playerO].includes(sender) &&
+            room.state === 'PLAYING'
+          );
+
+          if (isInGame) {
+            const handled = await tictactoeModule.handleTicTacToeMove(sock, msg, {
+              from,
+              sender,
+              isGroup,
+              groupMetadata,
+              isOwner: isOwner(sender),
+              isAdmin: isGroup ? isAdminFromMetadata(groupMetadata, sender) : false,
+              isBotAdmin: isGroup ? isBotAdminFromMetadata(groupMetadata, sock) : false,
+              isMod: isMod(sender),
+              reply: (text) => sock.sendMessage(from, { text }, { quoted: msg }),
+              react: (emoji) => sock.sendMessage(from, { react: { text: emoji, key: msg.key } })
+            });
+            if (handled) return;
           }
         }
+      } catch (e) {
+        // Silently ignore if tictactoe command doesn't exist or has errors
       }
-    }
 
-     // Check for active bomb games (before prefix check)
-    try {
-      const bombModule = require('./commands/fun/bomb');
-      if (bombModule.gameState && bombModule.gameState.has(sender)) {
-        const bombCommand = commands.get('bomb');
-        if (bombCommand && bombCommand.execute) {
-          // User has active game, process input
-          await bombCommand.execute(sock, msg, [], {
-            from,
-            sender,
-            isGroup,
-            groupMetadata,
-            isOwner: isOwner(sender),
-            isAdmin: await isAdmin(sock, sender, from, groupMetadata),
-            isBotAdmin: await isBotAdmin(sock, from, groupMetadata),
-            isMod: isMod(sender),
-            reply: (text) => sock.sendMessage(from, { text }, { quoted: msg }),
-            react: (emoji) => sock.sendMessage(from, { react: { text: emoji, key: msg.key } })
-          });
-          return; // Don't process as command
-        }
-      }
-    } catch (e) {
-      // Silently ignore if bomb command doesn't exist or has errors
-    }
-    
-    // Check for active tictactoe games (before prefix check)
-    try {
-      const tictactoeModule = require('./commands/fun/tictactoe');
-      if (tictactoeModule.handleTicTacToeMove) {
-        // Check if user is in an active game
-        const isInGame = Object.values(tictactoeModule.games || {}).some(room => 
-          room.id.startsWith('tictactoe') && 
-          [room.game.playerX, room.game.playerO].includes(sender) && 
-          room.state === 'PLAYING'
-        );
-        
-        if (isInGame) {
-          // User has active game, process input
-          const handled = await tictactoeModule.handleTicTacToeMove(sock, msg, {
-            from,
-            sender,
-            isGroup,
-            groupMetadata,
-            isOwner: isOwner(sender),
-            isAdmin: await isAdmin(sock, sender, from, groupMetadata),
-            isBotAdmin: await isBotAdmin(sock, from, groupMetadata),
-            isMod: isMod(sender),
-            reply: (text) => sock.sendMessage(from, { text }, { quoted: msg }),
-            react: (emoji) => sock.sendMessage(from, { react: { text: emoji, key: msg.key } })
-          });
-          if (handled) return; // Don't process as command if move was handled
-        }
-      }
-    } catch (e) {
-      // Silently ignore if tictactoe command doesn't exist or has errors
-    }
-
-    try {
-      const { handleGameInput } = require('./utils/funGames');
-      const handled = await handleGameInput(sock, msg, {
-        from,
-        sender,
-        isGroup,
-        groupMetadata,
-        isOwner: isOwner(sender),
-        reply: (text) => sock.sendMessage(from, { text }, { quoted: msg }),
-      });
-      if (handled) return;
-    } catch (e) {
-      // ignore fun game handler errors
-    }
-
-    // AI quiz answers (flashcards quiz session: reply 1-4 without prefix)
-    try {
-      const flashcardsCmd = require('./commands/ai/flashcards');
-      if (flashcardsCmd.handleQuizInput) {
-        const handled = await flashcardsCmd.handleQuizInput(sock, msg, {
+      try {
+        const handled = await handleGameInput(sock, msg, {
           from,
           sender,
+          isGroup,
+          groupMetadata,
+          isOwner: isOwner(sender),
           reply: (text) => sock.sendMessage(from, { text }, { quoted: msg }),
         });
         if (handled) return;
+      } catch (e) {
+        // ignore fun game handler errors
       }
-    } catch (e) {
-      // ignore quiz handler errors
-    }
 
-    // Per-chat AI persona: answer plain messages while a persona is active
-    try {
-      const personaCmd = require('./commands/ai/persona');
-      if (personaCmd.isActive && personaCmd.isActive(from) && body && !body.startsWith(config.prefix)) {
-        const consumed = await personaCmd.handleChat(sock, msg, body, { from, sender });
-        if (consumed) return;
-      }
-    } catch (e) {
-      // ignore persona handler errors
-    }
-
-    if (!msg.key.fromMe && body && !body.startsWith(config.prefix)) {
-      autoChat.recordMessage(from, body);
-    }
-
-    if (!msg.key.fromMe && !isOwner(sender) && autoChat.getActiveChat() === from && body && !body.startsWith(config.prefix)) {
+      // AI quiz answers (flashcards quiz session: reply 1-4 without prefix)
       try {
-        await chatbotCmd.handleContinuousChat(sock, msg, body, from);
-      } catch (autoChatError) {
-        console.error('[autochat] error:', autoChatError.message);
-        await sock.sendMessage(from, {
-          text: 'I hit a small snag. Send that again in a moment.'
-        });
-      }
-      return;
-    }
-
-    if (!msg.key.fromMe && !isGroup && !isOwner(sender) && autoChat.isDmEnabled() && body && !body.startsWith(config.prefix)) {
-      await chatbotCmd.handleChat(sock, msg, body, sender);
-      return;
-    }
-
-    // AFK — one-time reply when owner is away (groups + DMs)
-    if (!msg.key.fromMe) {
-      const afk = require('./utils/afk');
-      if (afk.isEnabled() && afk.isScopeEnabled(isGroup) && !isOwner(sender)) {
-        let shouldHandleAfk = false;
-
-        if (!isGroup) {
-          // DM: any message from non-owner triggers AFK once
-          shouldHandleAfk = true;
-        } else {
-          const ctx = content.extendedTextMessage?.contextInfo
-            || content.imageMessage?.contextInfo
-            || content.videoMessage?.contextInfo
-            || content.stickerMessage?.contextInfo;
-          const mentionedJids = ctx?.mentionedJid || [];
-          const isMentioned = mentionedJids.some(jid => isBotJid(jid, sock));
-          const isReplyToBot = ctx?.participant && isBotJid(ctx.participant, sock);
-          shouldHandleAfk = (isMentioned || isReplyToBot) && !body.startsWith(config.prefix);
+        const flashcardsCmd = commands.get('flashcards');
+        if (flashcardsCmd?.handleQuizInput) {
+          const handled = await flashcardsCmd.handleQuizInput(sock, msg, {
+            from,
+            sender,
+            reply: (text) => sock.sendMessage(from, { text }, { quoted: msg }),
+          });
+          if (handled) return;
         }
+      } catch (e) {
+        // ignore quiz handler errors
+      }
 
-        if (shouldHandleAfk) {
-          if (afk.shouldNotify(from, sender)) {
-            afk.markNotified(from, sender);
-            const afkMessage = afk.getMessage();
-            if (afk.isVoiceEnabled()) {
-              try {
-                await sendVoiceNote(sock, from, afkMessage, msg);
-              } catch (voiceError) {
-                console.error('[afk] voice reply error:', voiceError.message);
+      // Per-chat AI persona: answer plain messages while a persona is active
+      try {
+        const personaCmd = commands.get('persona');
+        if (personaCmd?.isActive && personaCmd.isActive(from) && body) {
+          const consumed = await personaCmd.handleChat(sock, msg, body, { from, sender });
+          if (consumed) return;
+        }
+      } catch (e) {
+        // ignore persona handler errors
+      }
+
+      if (!msg.key.fromMe && body) {
+        autoChat.recordMessage(from, body);
+      }
+
+      if (!msg.key.fromMe && !isOwner(sender) && autoChat.getActiveChat() === from && body) {
+        try {
+          await chatbotCmd.handleContinuousChat(sock, msg, body, from);
+        } catch (autoChatError) {
+          console.error('[autochat] error:', autoChatError.message);
+          await sock.sendMessage(from, {
+            text: 'I hit a small snag. Send that again in a moment.'
+          });
+        }
+        return;
+      }
+
+      if (!msg.key.fromMe && !isGroup && !isOwner(sender) && autoChat.isDmEnabled() && body) {
+        await chatbotCmd.handleChat(sock, msg, body, sender);
+        return;
+      }
+
+      // AFK — one-time reply when owner is away (groups + DMs)
+      if (!msg.key.fromMe) {
+        if (afk.isEnabled() && afk.isScopeEnabled(isGroup) && !isOwner(sender)) {
+          let shouldHandleAfk = false;
+
+          if (!isGroup) {
+            shouldHandleAfk = true;
+          } else {
+            const ctx = content.extendedTextMessage?.contextInfo
+              || content.imageMessage?.contextInfo
+              || content.videoMessage?.contextInfo
+              || content.stickerMessage?.contextInfo;
+            const mentionedJids = ctx?.mentionedJid || [];
+            const isMentioned = mentionedJids.some(jid => isBotJid(jid, sock));
+            const isReplyToBot = ctx?.participant && isBotJid(ctx.participant, sock);
+            shouldHandleAfk = isMentioned || isReplyToBot;
+          }
+
+          if (shouldHandleAfk) {
+            if (afk.shouldNotify(from, sender)) {
+              afk.markNotified(from, sender);
+              const afkMessage = afk.getMessage();
+              if (afk.isVoiceEnabled()) {
+                try {
+                  await sendVoiceNote(sock, from, afkMessage, msg);
+                } catch (voiceError) {
+                  console.error('[afk] voice reply error:', voiceError.message);
+                  await sock.sendMessage(from, { text: afkMessage }, { quoted: msg });
+                }
+              } else {
                 await sock.sendMessage(from, { text: afkMessage }, { quoted: msg });
               }
-            } else {
-              await sock.sendMessage(from, { text: afkMessage }, { quoted: msg });
             }
+            return;
           }
-          return;
         }
       }
-    }
 
-    // Chatbot — respond when bot is @mentioned or user replies to bot
-    if (!msg.key.fromMe && isGroup) {
-      const groupSettings = database.getGroupSettings(from);
-      if (groupSettings.chatbot) {
+      // Chatbot — respond when bot is @mentioned or user replies to bot
+      if (!msg.key.fromMe && isGroup && groupSettings.chatbot) {
         const ctx = content.extendedTextMessage?.contextInfo;
         const mentionedJids = ctx?.mentionedJid || [];
         const isMentioned = mentionedJids.some(jid => isBotJid(jid, sock));
         const isReplyToBot = ctx?.participant && isBotJid(ctx.participant, sock);
 
-        if ((isMentioned || isReplyToBot) && !body.startsWith(config.prefix)) {
+        if (isMentioned || isReplyToBot) {
           await chatbotCmd.handleChat(sock, msg, body, sender, { voice: groupSettings.chatbotVoice === true });
           return;
         }
       }
+
+      return;
     }
 
-    // Check if message starts with prefix
-    if (!body.startsWith(config.prefix)) return;
-    
-    // Parse command
-    const args = body.slice(config.prefix.length).trim().split(/\s+/);
-    const commandName = args.shift().toLowerCase();
-    
-    // Get command
-    const command = commands.get(commandName);
+    // Check if command exists
     if (!command) return;
     
     const senderIsOwner = isOwner(sender);
@@ -973,7 +976,7 @@ const handleMessage = async (sock, msg) => {
     }
     
     // Permission checks
-    if (command.ownerOnly && !isOwner(sender)) {
+    if (command.ownerOnly && !senderIsOwner) {
       return sock.sendMessage(from, { text: config.messages.ownerOnly }, { quoted: msg });
     }
     
@@ -988,37 +991,45 @@ const handleMessage = async (sock, msg) => {
     if (command.privateOnly && isGroup) {
       return sock.sendMessage(from, { text: config.messages.privateOnly }, { quoted: msg });
     }
-    
-    if (command.adminOnly && !(await isAdmin(sock, sender, from, groupMetadata)) && !senderIsOwner && !senderIsSudo) {
+
+    // Fetch live metadata ONCE only for commands that actually enforce admin/bot-admin permissions
+    let effectiveMetadata = groupMetadata;
+    if (isGroup && (command.adminOnly || command.botAdminNeeded)) {
+      effectiveMetadata = await getLiveGroupMetadata(sock, from);
+    }
+
+    const senderIsAdmin = isGroup ? isAdminFromMetadata(effectiveMetadata, sender) : false;
+    const botIsAdmin = isGroup ? isBotAdminFromMetadata(effectiveMetadata, sock) : false;
+
+    if (command.adminOnly && !senderIsAdmin && !senderIsOwner && !senderIsSudo) {
       return sock.sendMessage(from, { text: config.messages.adminOnly }, { quoted: msg });
     }
     
-    if (command.botAdminNeeded) {
-      const botIsAdmin = await isBotAdmin(sock, from, groupMetadata);
-      if (!botIsAdmin) {
-        return sock.sendMessage(from, { text: config.messages.botAdminNeeded }, { quoted: msg });
-      }
+    if (command.botAdminNeeded && !botIsAdmin) {
+      return sock.sendMessage(from, { text: config.messages.botAdminNeeded }, { quoted: msg });
     }
     
-    // Auto-typing
+    // Auto-typing (non-blocking)
     if (config.autoTyping) {
-      await sock.sendPresenceUpdate('composing', from);
+      sock.sendPresenceUpdate('composing', from).catch(() => {});
     }
     
     // Execute command
-    console.log(`Executing command: ${commandName} from ${sender}`);
+    if (config.performance?.verboseLogging) {
+      console.log(`Executing command: ${commandName} from ${sender}`);
+    }
     
     const mentionedJids = content?.extendedTextMessage?.contextInfo?.mentionedJid || [];
     await command.execute(sock, msg, args, {
       from,
       sender,
       isGroup,
-      groupMetadata,
+      groupMetadata: effectiveMetadata,
       prefix: config.prefix,
       commandName,
-      isOwner: isOwner(sender),
-      isAdmin: await isAdmin(sock, sender, from, groupMetadata),
-      isBotAdmin: await isBotAdmin(sock, from, groupMetadata),
+      isOwner: senderIsOwner,
+      isAdmin: senderIsAdmin,
+      isBotAdmin: botIsAdmin,
       isMod: isMod(sender),
       mentionedJid: mentionedJids,
       reply: (text) => sock.sendMessage(from, { text }, { quoted: msg }),
@@ -1056,6 +1067,8 @@ const handleGroupUpdate = async (sock, update) => {
     if (!id || !id.endsWith('@g.us')) {
       return;
     }
+
+    invalidateGroupMetadata(id);
     
     const groupSettings = database.getGroupSettings(id);
     
@@ -1784,11 +1797,15 @@ module.exports = {
   isBotAdmin,
   isMod,
   getGroupMetadata,
+  getCachedGroupMetadataSync,
+  invalidateGroupMetadata,
   findParticipant,
   // Used by the health monitor to free RAM without restarting the bot
   clearCaches: () => {
     try {
       groupMetadataCache.clear();
+      inFlightMetadata.clear();
+      ownerCache.clear();
       antibadwordStickerCache = null;
       return true;
     } catch (error) {

@@ -4,21 +4,58 @@ const moment = require('moment-timezone');
 const config = require('../config');
 
 const DB_PATH = path.join(__dirname, '../database/groupStats.json');
+const FLUSH_DELAY_MS = 2000;
+const RETENTION_DAYS = 14;
+
+let dbCache = null;
+let flushTimer = null;
 
 function loadDB() {
+  if (dbCache) return dbCache;
   try {
-    if (!fs.existsSync(DB_PATH)) return {};
-    return JSON.parse(fs.readFileSync(DB_PATH, 'utf8'));
+    if (fs.existsSync(DB_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(DB_PATH, 'utf8'));
+      dbCache = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+      return dbCache;
+    }
   } catch {
-    return {};
+    /* ignore corrupt cache and start fresh */
+  }
+  dbCache = {};
+  return dbCache;
+}
+
+function flush() {
+  if (flushTimer) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  if (!dbCache) return true;
+  try {
+    fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+    const tmpPath = `${DB_PATH}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(dbCache), 'utf8');
+    fs.renameSync(tmpPath, DB_PATH);
+    return true;
+  } catch (err) {
+    console.error('[groupStats] save error:', err.message);
+    return false;
   }
 }
 
-function saveDB(data) {
-  try {
-    fs.writeFileSync(DB_PATH, JSON.stringify(data, null, 2));
-  } catch (err) {
-    console.error('[groupStats] save error:', err);
+function scheduleSave() {
+  if (flushTimer) return;
+  flushTimer = setTimeout(() => {
+    flushTimer = null;
+    flush();
+  }, FLUSH_DELAY_MS);
+  if (typeof flushTimer.unref === 'function') flushTimer.unref();
+}
+
+function pruneOldDays(groupMap, now) {
+  const cutoff = now.clone().subtract(RETENTION_DAYS, 'days').format('YYYY-MM-DD');
+  for (const dateKey of Object.keys(groupMap)) {
+    if (dateKey < cutoff) delete groupMap[dateKey];
   }
 }
 
@@ -30,6 +67,7 @@ function addMessage(groupId, senderId, opts = {}) {
 
   if (!db[groupId]) db[groupId] = {};
   if (!db[groupId][today]) {
+    pruneOldDays(db[groupId], localNow);
     db[groupId][today] = {
       total: 0,
       users: {},
@@ -66,7 +104,7 @@ function addMessage(groupId, senderId, opts = {}) {
     g.stickers[senderId] = (g.stickers[senderId] || 0) + 1;
   }
 
-  saveDB(db);
+  scheduleSave();
 }
 
 function getStats(groupId) {
@@ -104,4 +142,4 @@ function rankUsers(map, limit = 5) {
     .slice(0, limit);
 }
 
-module.exports = { addMessage, getStats, getWeeklyStats, rankUsers };
+module.exports = { addMessage, getStats, getWeeklyStats, rankUsers, flush };

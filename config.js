@@ -29,14 +29,14 @@ module.exports = {
 
     // Runtime self-healing (Render free instances are small and restart often)
     health: {
-      checkIntervalMs: Number(process.env.HEALTH_CHECK_INTERVAL_MS) || 20 * 1000,
-      memoryLimitMb: Number(process.env.MEMORY_LIMIT_MB) || 420,
-      idleProbeMs: Number(process.env.IDLE_PROBE_MS) || 60 * 1000,
-      // Refresh the QR before WhatsApp invalidates it (~60-120 s). 120s gives ample time for handshake.
-      qrRefreshTimeoutMs: Number(process.env.QR_REFRESH_TIMEOUT_MS) || 120 * 1000,
-      maxReconnectDelayMs: Number(process.env.MAX_RECONNECT_DELAY_MS) || 60 * 1000,
+      checkIntervalMs: Number(process.env.HEALTH_CHECK_INTERVAL_MS) || 30 * 1000,
+      memoryLimitMb: Number(process.env.MEMORY_LIMIT_MB) || 512,
+      idleProbeMs: Number(process.env.IDLE_PROBE_MS) || 90 * 1000,
+      // Refresh the QR before WhatsApp invalidates it (~60-120 s). 180s gives ample time for handshake.
+      qrRefreshTimeoutMs: Number(process.env.QR_REFRESH_TIMEOUT_MS) || 180 * 1000,
+      maxReconnectDelayMs: Number(process.env.MAX_RECONNECT_DELAY_MS) || 120 * 1000,
       maxCrashesPerWindow: Number(process.env.MAX_CRASHES_PER_WINDOW) || 5,
-      crashWindowMs: Number(process.env.CRASH_WINDOW_MS) || 10 * 60 * 1000
+      crashWindowMs: Number(process.env.CRASH_WINDOW_MS) || 15 * 60 * 1000
     },
 
     // Performance tuning (override via env vars)

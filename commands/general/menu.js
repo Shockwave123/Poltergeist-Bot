@@ -9,6 +9,18 @@ const packageInfo = require('../../package.json');
 const { loadCommands } = require('../../utils/commandLoader');
 const { groupCommands } = require('../../utils/commandPresentation');
 
+const MENU_IMAGE_PATH = path.join(__dirname, '../../utils/bot_image.jpg');
+let cachedMenuImage = undefined;
+function getMenuImageBuffer() {
+  if (cachedMenuImage !== undefined) return cachedMenuImage;
+  try {
+    cachedMenuImage = fs.existsSync(MENU_IMAGE_PATH) ? fs.readFileSync(MENU_IMAGE_PATH) : null;
+  } catch {
+    cachedMenuImage = null;
+  }
+  return cachedMenuImage;
+}
+
 module.exports = {
   name: 'menu',
   aliases: ['commands', 'menufull'],
@@ -46,10 +58,10 @@ module.exports = {
         `👑 Owner: ${displayOwner}  ·  v${packageInfo.version}`
       ].join('\n');
 
-      const imagePath = path.join(__dirname, '../../utils/bot_image.jpg');
-      if (fs.existsSync(imagePath)) {
+      const imageBuffer = getMenuImageBuffer();
+      if (imageBuffer) {
         await sock.sendMessage(extra.from, {
-          image: fs.readFileSync(imagePath),
+          image: imageBuffer,
           caption: menuText,
           mentions: extra.sender ? [extra.sender] : []
         }, { quoted: msg });

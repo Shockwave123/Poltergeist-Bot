@@ -103,18 +103,24 @@ function isBotParticipant(participant, sock) {
   );
 }
 
+function hasUsableMessage(entry) {
+  return Boolean(entry?.message && typeof entry.message === 'object' && Object.keys(entry.message).length > 0);
+}
+
 async function getQuotedTargetMessage(chatId, contextInfo) {
   if (!contextInfo?.stanzaId) return null;
 
   const cachedMessage = await messageStore.loadMessage(chatId, contextInfo.stanzaId);
-  if (cachedMessage) return cachedMessage;
+  if (hasUsableMessage(cachedMessage)) return cachedMessage;
 
   if (contextInfo.remoteJid && contextInfo.remoteJid !== chatId) {
     const crossChatCached = await messageStore.loadMessage(contextInfo.remoteJid, contextInfo.stanzaId);
-    if (crossChatCached) return crossChatCached;
+    if (hasUsableMessage(crossChatCached)) return crossChatCached;
   }
 
-  if (!contextInfo.quotedMessage) return null;
+  if (!contextInfo.quotedMessage || Object.keys(contextInfo.quotedMessage).length === 0) {
+    return null;
+  }
 
   return {
     key: {
