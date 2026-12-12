@@ -793,7 +793,7 @@ class AdminApp {
       document.getElementById('pair-code-countdown').textContent = `Expires in ${result.expiresInSeconds || 120}s`;
       this.pairCodeCard.classList.remove('hidden');
       if (!prefersReducedMotion) this.pairCodeCard.classList.add('visible');
-      this.pairMessage.textContent = `Device-link notification sent to +${result.phoneNumber || phoneNumber}.`;
+      this.pairMessage.textContent = '⚡ Pairing code generated! Enter it in WhatsApp: Linked devices → Link with phone number.';
       this.pairMessage.classList.add('visible', 'success');
       this.timers.pairing = Number(result.expiresInSeconds) || 120;
       await this.pollStatus();

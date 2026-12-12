@@ -1054,9 +1054,17 @@ async function requestPairingCodeFor(rawPhoneNumber) {
     pairingCodeIssuedAt = Date.now();
     pendingPairingPhone = phoneNumber;
     authMethod = 'pairing';
-    setupStatus = `Pairing code ready for ${phoneNumber}. Enter it in WhatsApp > Linked devices.`;
+    // Enhanced: More visible setup status for pairing code
+    setupStatus = `📱 PAIRING CODE READY for ${phoneNumber}\\n\\n` +
+      `Enter this code in WhatsApp: Linked devices → Link with phone number\\n\\n` +
+      `⏳ Code expires in ${Math.round(PAIRING_CODE_TTL_MS / 1000)} seconds`;
     sessionManager.setState({ authMethod: 'pairing', phoneNumber, pairingRequestedAt: pairingCodeIssuedAt });
-    console.log(`📲 Pairing code generated for ${phoneNumber}.`);
+    // Enhanced: More prominent console log with code details
+    console.log(`\n🔔 *PAIRING CODE GENERATED* 🔔\n` +
+      `Phone: ${phoneNumber}\n` +
+      `Code: ${code}\\n` +
+      `Expires in: ${Math.round(PAIRING_CODE_TTL_MS / 1000)} seconds\\n` +
+      `📱 Enter in WhatsApp: Linked devices → Link with phone number\n`);
 
     return {
       code,
