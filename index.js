@@ -143,6 +143,7 @@ let failedProbes = 0;
 let reconnectCount = 0;
 let lastDisconnectReason = '';
 let lastSocketError = '';
+let pendingProbeRestart = false;
 let crashTimestamps = [];
 let totalMessagesSeen = 0;
 
@@ -874,12 +875,36 @@ async function runHealthCheck() {
         failedProbes += 1;
         lastSocketError = error?.message || String(error);
         console.warn(`⚠️ Connection probe failed (${failedProbes}/3): ${lastSocketError}`);
+        // If we've had probe failures, mark that we need to restart the socket soon
+        // This prevents the socket from continuing in a degraded state that causes
+        // repeated QR code generation every 6-8 hours
+        if (failedProbes >= 1) {
+          pendingProbeRestart = true;
+        }
         if (failedProbes >= 3) {
           failedProbes = 0;
+          pendingProbeRestart = false;
           await restartSocket('probe-failed');
           return;
         }
       }
+    }
+
+    // If we had a probe failure, force a socket restart on the next health check cycle
+    // This prevents the bot from continuing with a degraded socket that causes
+    // the "Cannot read properties of undefined (reading 'name')" error and
+    // repeated QR code generation every 6-8 hours
+    if (pendingProbeRestart && sock && activeSocket === sock) {
+      pendingProbeRestart = false;
+      console.info('🔄 Forcing socket restart due to probe failure');
+      await restartSocket('probe-degraded');
+      return;
+    }
+
+    // Check if socket is still open
+    if (!isSocketOpen(sock)) {
+      if (!startingSocket && !reconnectTimer) scheduleReconnect('socket-closed-during-probe');
+      return;
     }
 
     // 4) Keep the QR code alive while waiting for a scan.
