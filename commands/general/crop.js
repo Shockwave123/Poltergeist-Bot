@@ -241,7 +241,7 @@ async function executeSoundCrop(sock, msg, extra) {
       };
     }
 
-    const videoMessage = targetMessage.message?.videoMessage || targetMessage.message?.gifMessage;
+    const videoMessage = targetMessage.message?.videoMessage || targetMessage.message?.gifMessage || targetMessage.message?.documentMessage;
     if (!videoMessage) {
       return extra.reply('🎵 Sound crop needs a *video*. Reply to a video with sound and try `.crop audio`.');
     }

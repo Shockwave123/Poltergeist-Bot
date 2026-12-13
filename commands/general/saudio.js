@@ -21,7 +21,9 @@ const MAX_FILE_SIZE = 50 * 1024 * 1024;
 function getQuotedMedia(msg) {
   const ctxInfo = msg.message?.extendedTextMessage?.contextInfo
     || msg.message?.imageMessage?.contextInfo
-    || msg.message?.videoMessage?.contextInfo;
+    || msg.message?.videoMessage?.contextInfo
+    || msg.message?.documentMessage?.contextInfo
+    || msg.message?.gifMessage?.contextInfo;
   if (!ctxInfo?.quotedMessage) return null;
 
   const quoted = ctxInfo.quotedMessage;
@@ -77,7 +79,7 @@ module.exports = {
       let targetMessage = msg;
 
       const quoted = getQuotedMedia(msg);
-      if (!videoMessage && quoted && (quoted.type === 'videoMessage' || quoted.type === 'gifMessage')) {
+      if (!videoMessage && quoted && (quoted.type === 'videoMessage' || quoted.type === 'gifMessage' || quoted.type === 'documentMessage')) {
         videoMessage = quoted.media;
         targetMessage = {
           key: { remoteJid: chatId, id: quoted.stanzaId, participant: quoted.participant },
@@ -97,11 +99,16 @@ module.exports = {
         );
       }
 
-      // Download the video
-      const videoBuffer = await downloadQuotedMedia(targetMessage, videoMessage === msg.message?.videoMessage ? 'videoMessage' : 'videoMessage')
+      // Download the video (with fallback for quoted messages)
+      const mediaType = videoMessage === msg.message?.videoMessage
+        ? 'videoMessage'
+        : videoMessage === msg.message?.gifMessage
+          ? 'gifMessage'
+          : 'videoMessage';
+      const videoBuffer = await downloadQuotedMedia(targetMessage, mediaType)
         .catch(async () => {
-          // fall back to direct download from the current message
-          return downloadQuotedMedia({ message: { videoMessage } }, 'videoMessage');
+          // fall back to direct download from the current message with the determined media type
+          return downloadQuotedMedia({ message: { [mediaType]: videoMessage } }, mediaType);
         });
 
       if (!videoBuffer || !videoBuffer.length) {

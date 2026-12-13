@@ -59,7 +59,11 @@ module.exports = {
 
     // ---- Sound-sticker path (videos only) ----
     if (wantSound) {
-      if (!targetMessage.message?.videoMessage && !targetMessage.message?.gifMessage) {
+      if (
+        !targetMessage.message?.videoMessage &&
+        !targetMessage.message?.gifMessage &&
+        !targetMessage.message?.documentMessage
+      ) {
         return extra.reply('🎵 Sound stickers need a *video*. Reply to a video with sound and try `.s audio`.');
       }
       return executeSoundSticker(sock, msg, extra, targetMessage);
